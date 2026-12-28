@@ -1,0 +1,24 @@
+# Development override with live local mount + MOCK_SONOS=true
+# Usage: docker compose -f docker-compose.dev.yml up --build
+services:
+  sonosremote:
+    build:
+      context: .
+      target: builder
+    image: bindujohal/sonosremote:dev
+    container_name: sonosremote-dev
+    ports:
+      - "${PORT:-3050}:${PORT:-3050}"
+    environment:
+      NODE_ENV: development
+      PORT: ${PORT:-3050}
+      MOCK_SONOS: ${MOCK_SONOS:-true}
+      ADMIN_EMAIL: ${ADMIN_EMAIL:-admin@example.com}
+      ADMIN_PASSWORD: ${ADMIN_PASSWORD:-ChangeMe123!}
+      TZ: ${TZ:-America/Toronto}
+      DB_PATH: /app/data/sonosremote.db
+    command: sh -c "npm run build:css && node --watch src/server.js"
+    volumes:
+      - .:/app
+      - /app/node_modules
+      - ./data:/app/data

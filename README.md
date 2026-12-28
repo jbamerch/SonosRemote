@@ -43,6 +43,12 @@
    ```bash
    docker compose up -d --build
    ```
+   *(The image is tagged `bindujohal/sonosremote:latest` so you can also `docker compose push` to Docker Hub or pull directly on Unraid. If you prefer bridge networking with `ports:` instead of `network_mode: host`, comment out `network_mode: host`, uncomment `ports:` in `docker-compose.yml`, and set one speaker IP in `SONOS_SPEAKER_IPS`.)*
+
+   For local Docker development with live code mounting and `MOCK_SONOS=true`:
+   ```bash
+   docker compose -f docker-compose.dev.yml up --build
+   ```
 
 4. **Open the web app:**
    Navigate to `http://<your-server-ip>:3050` on your phone or computer and sign in.
