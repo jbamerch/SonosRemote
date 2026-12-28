@@ -33,7 +33,13 @@
     app: { title: 'SonosRemote', timezone: 'America/Toronto', defaultRoomId: '', mockMode: false },
     activeTab: 'now-playing',
     zones: [],
-    selectedZoneId: null,
+    selectedZoneId: (function () {
+      try {
+        return localStorage.getItem('sonosremote_selected_zone') || null;
+      } catch {
+        return null;
+      }
+    })(),
     favorites: [],
     playlists: [],
     recentlyPlayed: [],
@@ -124,6 +130,15 @@
     return Boolean(state.user && state.user.role === 'admin');
   }
 
+  function selectZone(uuid) {
+    state.selectedZoneId = uuid;
+    try {
+      if (uuid) localStorage.setItem('sonosremote_selected_zone', uuid);
+    } catch {
+      // ignore storage errors
+    }
+  }
+
   function getSelectedZone() {
     if (!state.zones.length) return null;
     const exact = state.zones.find((z) => z.coordinatorUuid === state.selectedZoneId);
@@ -132,7 +147,7 @@
       z.members.some((m) => m.uuid === state.selectedZoneId)
     );
     if (memberMatch) {
-      state.selectedZoneId = memberMatch.coordinatorUuid;
+      selectZone(memberMatch.coordinatorUuid);
       return memberMatch;
     }
     const defaultMatch =
@@ -143,7 +158,7 @@
           z.members.some((m) => m.uuid === state.app.defaultRoomId)
       );
     const chosen = defaultMatch || state.zones.find((z) => z.isPlaying) || state.zones[0];
-    state.selectedZoneId = chosen.coordinatorUuid;
+    selectZone(chosen.coordinatorUuid);
     return chosen;
   }
 
@@ -1898,7 +1913,7 @@
 
     container.querySelectorAll('[data-select-zone]').forEach((btn) => {
       btn.onclick = () => {
-        state.selectedZoneId = btn.dataset.selectZone;
+        selectZone(btn.dataset.selectZone);
         renderCurrentTab();
       };
     });
@@ -2185,7 +2200,7 @@
 
     container.querySelectorAll('[data-open-zone]').forEach((el) => {
       el.onclick = () => {
-        state.selectedZoneId = el.dataset.openZone;
+        selectZone(el.dataset.openZone);
         switchTab('now-playing');
       };
     });
@@ -2558,6 +2573,7 @@
       toast,
       isAdmin,
       getSelectedZone,
+      selectZone,
       allRoomsList,
       openModal,
       closeModal,

@@ -235,7 +235,12 @@ function createArtProxyHandler({ sonosManager, isMockMode }) {
       }
 
       if (!upstream.ok) {
-        return res.status(404).json({ error: 'Album art not found on speaker' });
+        // Trusted speaker has no embedded artwork for this live stream; serve clean fallback SVG
+        const fallbackSvg = generateMockArtSvg(validation.safePath);
+        res.setHeader('Content-Type', 'image/svg+xml; charset=utf-8');
+        res.setHeader('Cache-Control', 'private, max-age=300');
+        res.setHeader('X-Content-Type-Options', 'nosniff');
+        return res.status(200).send(fallbackSvg);
       }
 
       const contentType = upstream.headers.get('content-type') || '';

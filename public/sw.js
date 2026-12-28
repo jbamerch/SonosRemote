@@ -1,13 +1,13 @@
-const CACHE_NAME = 'sonosremote-shell-v5';
+const CACHE_NAME = 'sonosremote-shell-v6';
 const SHELL_ASSETS = [
   '/',
   '/index.html',
-  '/assets/styles.css?v=5',
-  '/js/icons.js?v=5',
-  '/js/api.js?v=5',
-  '/js/browse.js?v=5',
-  '/js/app.js?v=5',
-  '/manifest.webmanifest?v=5',
+  '/assets/styles.css?v=6',
+  '/js/icons.js?v=6',
+  '/js/api.js?v=6',
+  '/js/browse.js?v=6',
+  '/js/app.js?v=6',
+  '/manifest.webmanifest?v=6',
   '/icons/icon.svg',
   '/icons/icon-192.png',
   '/icons/icon-512.png',

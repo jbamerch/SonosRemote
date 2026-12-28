@@ -428,6 +428,7 @@ class MediaStreamProxy {
           '-f',
           'bestaudio/best',
           '--no-playlist',
+          '--no-part',
           '--no-warnings',
           '-o',
           '-',
@@ -451,6 +452,15 @@ class MediaStreamProxy {
           '2',
           'pipe:1',
         ]);
+
+        ytdlp.stderr.on('data', (chunk) => {
+          const msg = chunk.toString().trim();
+          if (msg) console.warn(`[YouTube yt-dlp] ${msg}`);
+        });
+        ffmpeg.stderr.on('data', (chunk) => {
+          const msg = chunk.toString().trim();
+          if (msg) console.warn(`[YouTube ffmpeg] ${msg}`);
+        });
 
         ytdlp.stdout.pipe(ffmpeg.stdin);
         ffmpeg.stdout.pipe(res);

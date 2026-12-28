@@ -73,7 +73,7 @@ function encodeSoapMetadata(meta) {
     .replace(/'/g, '&apos;');
 }
 
-function buildRadioDidlMetadata(uri, title = 'Live Stream') {
+function buildRadioDidlMetadata(uri, title = 'Live Stream', albumArtUrl = null) {
   const safeTitle = String(title || 'Live Stream')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -83,7 +83,14 @@ function buildRadioDidlMetadata(uri, title = 'Live Stream') {
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
-  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class><res protocolInfo="x-rincon-mp3radio:*:audio/mpeg:*">${safeUri}</res></item></DIDL-Lite>`;
+  const artTag =
+    albumArtUrl && /^https?:\/\//i.test(String(albumArtUrl))
+      ? `<upnp:albumArtURI>${String(albumArtUrl)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')}</upnp:albumArtURI>`
+      : '';
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.audioBroadcast</upnp:class><res protocolInfo="x-rincon-mp3radio:*:audio/mpeg:*">${safeUri}</res></item></DIDL-Lite>`;
 }
 
 function isQueueContainerUri(uri = '', metadata = '') {
@@ -1041,7 +1048,7 @@ class RealSonosProvider extends EventEmitter {
     }));
   }
 
-  async playFavorite(uuid, { uri, metadata = '', title = 'Favorite' }) {
+  async playFavorite(uuid, { uri, metadata = '', title = 'Favorite', albumArtUrl = null }) {
     const coord = this.getCoordinator(uuid);
     if (!uri) throw new Error('Favorite URI is required');
 
@@ -1066,7 +1073,7 @@ class RealSonosProvider extends EventEmitter {
       const rawMeta =
         metadata ||
         (String(uri).startsWith('x-rincon-mp3radio://')
-          ? buildRadioDidlMetadata(uri, title)
+          ? buildRadioDidlMetadata(uri, title, albumArtUrl)
           : '');
       const encodedMeta = encodeSoapMetadata(rawMeta);
       try {

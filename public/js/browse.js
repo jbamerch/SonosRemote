@@ -413,7 +413,8 @@
     if (roomSelect) {
       roomSelect.onchange = () => {
         if (roomSelect.value) {
-          state.selectedZoneId = roomSelect.value;
+          if (typeof h.selectZone === 'function') h.selectZone(roomSelect.value);
+          else state.selectedZoneId = roomSelect.value;
           h.renderCurrentTab();
         }
       };
