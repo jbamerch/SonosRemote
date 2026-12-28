@@ -1,0 +1,17 @@
+services:
+  sonosremote:
+    build: .
+    container_name: sonosremote
+    restart: unless-stopped
+    # Host networking is required so SSDP multicast discovery (239.255.255.250:1900)
+    # and local Sonos UPnP event callbacks reach the container across your LAN.
+    network_mode: host
+    env_file:
+      - .env
+    environment:
+      NODE_ENV: production
+      PORT: ${PORT:-3050}
+      TZ: ${TZ:-America/Toronto}
+      DB_PATH: /app/data/sonosremote.db
+    volumes:
+      - ./data:/app/data
