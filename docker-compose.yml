@@ -1,6 +1,8 @@
 services:
   sonosremote:
-    build: .
+    # Uncomment `build: .` only if building locally on a machine with Docker Buildx >= 0.17.
+    # Leave commented on Unraid so "Update Stack" pulls `image:` cleanly without buildx errors.
+    # build: .
     image: bindujohal/sonosremote:latest
     container_name: sonosremote
     restart: unless-stopped
