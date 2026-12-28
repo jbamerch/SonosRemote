@@ -1127,16 +1127,31 @@ class RealSonosProvider extends EventEmitter {
     this.scheduleEmit('state.updated');
   }
 
-  async pauseAll() {
+  async pauseAll({ includeTv = false } = {}) {
     const coordinators = new Map();
     for (const dev of this.getVisibleDevices()) {
       const coord = this.getCoordinator(dev.Uuid);
       coordinators.set(coord.Uuid, coord);
     }
-    await Promise.allSettled(
-      Array.from(coordinators.values()).map((c) => c.Pause())
-    );
+
+    const toPause = [];
+    const skippedTvRooms = [];
+
+    for (const coord of coordinators.values()) {
+      const uri = String(coord.CurrentTrackUri || '').toLowerCase();
+      const isTv = uri.startsWith('x-sonos-htastream:');
+      if (isTv && !includeTv) {
+        skippedTvRooms.push(coord.Name);
+        continue;
+      }
+      if (coord.CurrentTransportState === 'PLAYING') {
+        toPause.push(coord);
+      }
+    }
+
+    await Promise.allSettled(toPause.map((c) => c.Pause()));
     this.scheduleEmit('state.updated');
+    return { pausedCount: toPause.length, skippedTvRooms };
   }
 }
 

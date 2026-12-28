@@ -807,13 +807,27 @@ class MockSonosProvider extends EventEmitter {
     this.emit('state.updated');
   }
 
-  async pauseAll() {
-    for (const st of this.groupStates.values()) {
+  async pauseAll({ includeTv = false } = {}) {
+    let pausedCount = 0;
+    const skippedTvRooms = [];
+
+    for (const [coordUuid, st] of this.groupStates.entries()) {
+      const sp = this.speakers.get(coordUuid);
+      if (!sp || sp.coordinatorUuid !== coordUuid) continue;
+      const track = st.queue[st.queueIndex];
+      const isTv = Boolean(track && track.source === 'TV');
+
+      if (isTv && !includeTv) {
+        skippedTvRooms.push(sp.name);
+        continue;
+      }
       if (st.transportState === 'PLAYING') {
         st.transportState = 'PAUSED_PLAYBACK';
+        pausedCount += 1;
       }
     }
     this.emit('state.updated');
+    return { pausedCount, skippedTvRooms };
   }
 }
 

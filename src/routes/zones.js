@@ -31,14 +31,24 @@ function createZonesRouter({ sonos, db }) {
   });
 
   router.post('/zones/pause-all', async (req, res) => {
-    await sonos.pauseAll();
+    const includeTv = Boolean(req.body && req.body.includeTv);
+    const result = await sonos.pauseAll({ includeTv });
+    const skipped = (result && result.skippedTvRooms) || [];
     db.addAuditLog({
       userId: req.user.id,
       userName: req.user.name,
       action: 'playback.pause_all',
-      summary: 'Paused all Sonos speakers',
+      summary:
+        skipped.length > 0
+          ? `Paused music (kept TV audio on ${skipped.join(', ')})`
+          : 'Paused all music speakers',
     });
-    res.json({ ok: true, zones: sonos.getZones({ role: req.user.role }) });
+    res.json({
+      ok: true,
+      pausedCount: result ? result.pausedCount : 0,
+      skippedTvRooms: skipped,
+      zones: sonos.getZones({ role: req.user.role }),
+    });
   });
 
   router.post('/zones/group', async (req, res) => {

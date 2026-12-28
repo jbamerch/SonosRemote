@@ -75,3 +75,23 @@ describe('YouTube URL Validation', () => {
     assert.equal(isValidYoutubeUrl('file:///etc/passwd'), false);
   });
 });
+
+describe('Pause All skips TV / HDMI Audio', () => {
+  it('pauses music rooms while leaving TV HDMI soundbars playing', async () => {
+    const { MockSonosProvider } = require('../src/sonos/mockProvider');
+    const provider = new MockSonosProvider();
+    // Dining Room -> TV Audio, Patio -> Playing Music
+    await provider.switchSource('RINCON_MOCK_DINING01400', 'tv');
+    await provider.transport('RINCON_MOCK_PATIO001400', 'play');
+
+    const res = await provider.pauseAll();
+    assert.equal(res.pausedCount, 1);
+    assert.deepEqual(res.skippedTvRooms, ['Dining Room']);
+
+    const zones = provider.getZones();
+    const dining = zones.find((z) => z.coordinatorName === 'Dining Room');
+    const patio = zones.find((z) => z.coordinatorName === 'Patio');
+    assert.equal(dining.isPlaying, true);
+    assert.equal(patio.isPlaying, false);
+  });
+});

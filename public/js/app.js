@@ -2109,7 +2109,13 @@
         const res = await api.pauseAll();
         if (res.zones) state.zones = res.zones;
         renderCurrentTab();
-        toast('Paused all speakers', 'info');
+        const skipped = res.skippedTvRooms || [];
+        toast(
+          skipped.length > 0
+            ? `Paused music (kept TV audio on ${skipped.join(', ')})`
+            : 'Paused all music speakers',
+          'info'
+        );
       };
     }
 
@@ -2729,7 +2735,13 @@
         const res = await api.pauseAll();
         if (res.zones) state.zones = res.zones;
         renderCurrentTab();
-        toast('Paused all speakers', 'info');
+        const skipped = res.skippedTvRooms || [];
+        toast(
+          skipped.length > 0
+            ? `Paused music (kept TV audio on ${skipped.join(', ')})`
+            : 'Paused all music speakers',
+          'info'
+        );
       } catch (err) {
         toast(err.message, 'error');
       }

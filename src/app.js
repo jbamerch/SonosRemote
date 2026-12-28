@@ -153,14 +153,19 @@ async function createApp(config) {
     res.status(404).json({ error: 'API endpoint not found' });
   });
 
-  // Static PWA assets
+  // Static PWA assets (ETag-revalidated so updated containers never mix old JS with new HTML)
   const publicDir = path.resolve(__dirname, '..', 'public');
   app.use(
     express.static(publicDir, {
       etag: true,
-      maxAge: config.isProd ? '1h' : 0,
+      maxAge: config.isProd ? '1d' : 0,
       setHeaders: (res, filePath) => {
-        if (filePath.endsWith('sw.js') || filePath.endsWith('index.html')) {
+        if (
+          filePath.endsWith('.html') ||
+          filePath.endsWith('.js') ||
+          filePath.endsWith('.css') ||
+          filePath.endsWith('.webmanifest')
+        ) {
           res.setHeader('Cache-Control', 'no-cache');
         }
       },

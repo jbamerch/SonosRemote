@@ -238,8 +238,8 @@ class SonosController extends EventEmitter {
     return this.provider.setSleepTimer(uuid, minutes);
   }
 
-  async pauseAll() {
-    return this.provider.pauseAll();
+  async pauseAll(opts = {}) {
+    return this.provider.pauseAll(opts);
   }
 
   async activateScene(scene, role = 'admin') {
