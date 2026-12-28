@@ -384,11 +384,32 @@ class MediaStreamProxy {
       }
 
       if (entry.type === 'tts') {
+        const total = entry.buffer.length;
         res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Content-Length', String(entry.buffer.length));
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cache-Control', 'no-store');
-        if (req.method === 'HEAD') return res.status(200).end();
+
+        if (req.method === 'HEAD') {
+          res.setHeader('Content-Length', String(total));
+          return res.status(200).end();
+        }
+
+        const range = req.headers.range;
+        if (range && typeof range === 'string' && range.startsWith('bytes=')) {
+          const [startStr, endStr] = range.replace(/^bytes=/, '').split('-');
+          const start = startStr ? Math.max(0, parseInt(startStr, 10) || 0) : 0;
+          const end = endStr
+            ? Math.min(total - 1, parseInt(endStr, 10))
+            : total - 1;
+          if (start <= end && start < total) {
+            const slice = entry.buffer.subarray(start, end + 1);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+            res.setHeader('Content-Length', String(slice.length));
+            return res.status(206).send(slice);
+          }
+        }
+
+        res.setHeader('Content-Length', String(total));
         return res.status(200).send(entry.buffer);
       }
 

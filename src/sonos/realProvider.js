@@ -1184,11 +1184,25 @@ class RealSonosProvider extends EventEmitter {
       ...(volume !== undefined && volume !== null ? { volume: Number(volume) } : {}),
     };
 
+    const playOnDevice = async (dev) => {
+      // Prefer Sonos S2 native AudioClip API (instant playback, ducks music/TV without
+      // interrupting playback or locking on AVTransport RestoreState).
+      try {
+        await dev.PlayNotificationAudioClip(opts);
+        return;
+      } catch {
+        // Fallback for older Sonos S1 speakers without local :1443 AudioClip endpoint
+        const coord = this.getCoordinator(dev.Uuid);
+        await coord.PlayNotification(opts);
+      }
+    };
+
     if (targetUuid === 'all') {
-      await this.manager.PlayNotification(opts);
+      const devices = this.getVisibleDevices();
+      await Promise.allSettled(devices.map((d) => playOnDevice(d)));
     } else {
-      const coord = this.getCoordinator(targetUuid);
-      await coord.PlayNotification(opts);
+      const dev = this.getDevice(targetUuid);
+      await playOnDevice(dev);
     }
     this.scheduleEmit('state.updated');
   }
