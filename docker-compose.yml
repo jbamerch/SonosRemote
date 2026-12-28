@@ -7,15 +7,11 @@ services:
     # Host networking is recommended so SSDP multicast discovery (239.255.255.250:1900)
     # and Sonos UPnP live event callbacks reach the container across your LAN.
     #
-    # Prefer bridge networking (e.g. Docker Desktop or shared cloudflared network)?
-    # Comment out `network_mode: host`, uncomment `ports:` below, and set at least one
-    # local Sonos speaker IP in SONOS_SPEAKER_IPS so discovery works without multicast.
+    # Prefer bridge networking instead? Comment out `network_mode: host`,
+    # uncomment `ports:` below, and set at least one speaker IP in SONOS_SPEAKER_IPS.
     network_mode: host
     # ports:
     #   - "${PORT:-3050}:${PORT:-3050}"
-    env_file:
-      - path: .env
-        required: false
     environment:
       NODE_ENV: ${NODE_ENV:-production}
       PORT: ${PORT:-3050}
@@ -31,4 +27,4 @@ services:
       MOCK_SONOS: ${MOCK_SONOS:-false}
       DB_PATH: /app/data/sonosremote.db
     volumes:
-      - ./data:/app/data
+      - ${DATA_DIR:-./data}:/app/data

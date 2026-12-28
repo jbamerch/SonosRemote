@@ -61,10 +61,10 @@
 
 ## Unraid Setup Notes
 
-When deploying on Unraid (via Docker Compose Manager or custom Docker template):
-- **Network Type:** Set to **`Host`** (critical so SSDP multicast `239.255.255.250:1900` and Sonos UPnP event callbacks reach the container).
-- **Persistent Volume:** Map `/mnt/user/appdata/sonosremote` → `/app/data`.
-- **Environment Variables:** Set `NODE_ENV=production`, `PORT=3050`, `JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, and `TZ`.
+When deploying on Unraid via **Docker Compose Manager**:
+- Paste [docker-compose.yml](./docker-compose.yml) into your stack and put your variables in Unraid's **`.env` file** (`JWT_SECRET`, `ADMIN_EMAIL`, `ADMIN_PASSWORD`, `PORT`, `TZ`, `SONOS_SPEAKER_IPS`, and `DATA_DIR=/mnt/user/appdata/sonosremote`).
+- **Network Type:** Uses `network_mode: host` so SSDP multicast (`239.255.255.250:1900`) and Sonos UPnP event callbacks reach the container across your LAN.
+- **Persistent Volume:** `${DATA_DIR:-./data}:/app/data` (set `DATA_DIR=/mnt/user/appdata/sonosremote` in your Unraid `.env` file).
 
 ---
 
