@@ -637,35 +637,83 @@ class RealSonosProvider extends EventEmitter {
 
   async transport(uuid, action) {
     const coord = this.getCoordinator(uuid);
-    switch (action) {
-      case 'play':
-        await coord.Play();
-        break;
-      case 'pause':
-        await coord.Pause();
-        break;
-      case 'stop':
-        await coord.Stop();
-        break;
-      case 'toggle':
-        await coord.TogglePlayback();
-        break;
-      case 'next':
-        await coord.Next();
-        break;
-      case 'previous':
-        await coord.Previous();
-        break;
-      default:
-        throw new Error(`Unsupported transport action: ${action}`);
+    const makeHttpErr = (status, msg) => {
+      const e = new Error(msg);
+      e.status = status;
+      return e;
+    };
+
+    try {
+      switch (action) {
+        case 'play':
+          await coord.Play();
+          break;
+        case 'pause':
+          await coord.Pause();
+          break;
+        case 'stop':
+          await coord.Stop();
+          break;
+        case 'toggle':
+          await coord.TogglePlayback();
+          break;
+        case 'next':
+          await coord.Next();
+          break;
+        case 'previous':
+          await coord.Previous();
+          break;
+        default:
+          throw makeHttpErr(400, `Unsupported transport action: ${action}`);
+      }
+    } catch (err) {
+      const code = Number(err && err.UpnpErrorCode);
+      if (code === 701 && (action === 'play' || action === 'toggle')) {
+        // Speaker may have an unloaded transport URI while queue still has items
+        try {
+          const q = await coord.GetQueue();
+          if (Array.isArray(q && q.Result) && q.Result.length > 0) {
+            await coord.SwitchToQueue();
+            await coord.Play();
+          } else {
+            throw makeHttpErr(
+              409,
+              'Nothing is loaded on this room yet — pick a favorite, radio station, or YouTube track from Browse.'
+            );
+          }
+        } catch (inner) {
+          if (inner.status) throw inner;
+          throw makeHttpErr(
+            409,
+            'Nothing is loaded on this room yet — pick a favorite, radio station, or YouTube track from Browse.'
+          );
+        }
+      } else if (code === 701 && (action === 'pause' || action === 'stop')) {
+        // Already stopped/paused — treat cleanly as no-op
+      } else if ((code === 701 || code === 711) && (action === 'next' || action === 'previous')) {
+        throw makeHttpErr(409, 'Skip is not available on the current stream.');
+      } else {
+        throw err;
+      }
     }
+
     await this.refreshDevicePosition(coord);
     this.scheduleEmit('state.updated');
   }
 
   async seek(uuid, positionSeconds) {
     const coord = this.getCoordinator(uuid);
-    await coord.SeekPosition(formatSecondsToHms(positionSeconds));
+    try {
+      await coord.SeekPosition(formatSecondsToHms(positionSeconds));
+    } catch (err) {
+      const code = Number(err && err.UpnpErrorCode);
+      if (code === 701 || code === 711 || code === 710) {
+        const e = new Error('Seek is not available on the current stream.');
+        e.status = 409;
+        throw e;
+      }
+      throw err;
+    }
     await this.refreshDevicePosition(coord);
     this.scheduleEmit('state.updated');
   }

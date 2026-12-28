@@ -176,6 +176,19 @@ async function createApp(config) {
   // Centralized error handler
   // eslint-disable-next-line no-unused-vars
   app.use((err, req, res, next) => {
+    const upnpCode = Number(err && err.UpnpErrorCode);
+    if (upnpCode) {
+      const friendly =
+        upnpCode === 701
+          ? 'That playback action is not available right now on this speaker.'
+          : upnpCode === 711 || upnpCode === 710
+            ? 'Seek or skip is not supported for this stream.'
+            : upnpCode === 714
+              ? 'The requested media format is not supported by Sonos.'
+              : err.UpnpErrorDescription || 'Sonos speaker rejected the request.';
+      return res.status(409).json({ error: friendly, upnpCode });
+    }
+
     const status = err.status || err.statusCode || 500;
     const message =
       status >= 500 && config.isProd
@@ -184,7 +197,7 @@ async function createApp(config) {
     if (status >= 500) {
       console.error('[Error]', err);
     }
-    res.status(status).json({ error: message });
+    return res.status(status).json({ error: message });
   });
 
   async function startServices() {

@@ -1877,63 +1877,67 @@
     const zone = getSelectedZone();
     if (!zone) return;
 
-    const playPause = container.querySelector('#btn-play-pause');
-    if (playPause) {
-      playPause.onclick = async () => {
-        const res = await api.transport(zone.coordinatorUuid, 'toggle');
+    const runTransport = async (action) => {
+      try {
+        const res = await api.transport(zone.coordinatorUuid, action);
         if (res.zones) state.zones = res.zones;
         renderCurrentTab();
-      };
-    }
+      } catch (err) {
+        toast(err.message, 'error');
+      }
+    };
+
+    const playPause = container.querySelector('#btn-play-pause');
+    if (playPause) playPause.onclick = () => runTransport('toggle');
 
     const prevBtn = container.querySelector('#btn-prev');
-    if (prevBtn) {
-      prevBtn.onclick = async () => {
-        const res = await api.transport(zone.coordinatorUuid, 'previous');
-        if (res.zones) state.zones = res.zones;
-        renderCurrentTab();
-      };
-    }
+    if (prevBtn) prevBtn.onclick = () => runTransport('previous');
 
     const nextBtn = container.querySelector('#btn-next');
-    if (nextBtn) {
-      nextBtn.onclick = async () => {
-        const res = await api.transport(zone.coordinatorUuid, 'next');
-        if (res.zones) state.zones = res.zones;
-        renderCurrentTab();
-      };
-    }
+    if (nextBtn) nextBtn.onclick = () => runTransport('next');
 
     const shuffleBtn = container.querySelector('#btn-shuffle');
     if (shuffleBtn) {
       shuffleBtn.onclick = async () => {
-        const res = await api.setPlayMode(zone.coordinatorUuid, {
-          shuffle: !zone.playMode.shuffle,
-        });
-        if (res.zones) state.zones = res.zones;
-        renderCurrentTab();
+        try {
+          const res = await api.setPlayMode(zone.coordinatorUuid, {
+            shuffle: !zone.playMode.shuffle,
+          });
+          if (res.zones) state.zones = res.zones;
+          renderCurrentTab();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
       };
     }
 
     const repeatBtn = container.querySelector('#btn-repeat');
     if (repeatBtn) {
       repeatBtn.onclick = async () => {
-        const order = ['off', 'all', 'one'];
-        const next = order[(order.indexOf(zone.playMode.repeat) + 1) % order.length];
-        const res = await api.setPlayMode(zone.coordinatorUuid, { repeat: next });
-        if (res.zones) state.zones = res.zones;
-        renderCurrentTab();
+        try {
+          const order = ['off', 'all', 'one'];
+          const next = order[(order.indexOf(zone.playMode.repeat) + 1) % order.length];
+          const res = await api.setPlayMode(zone.coordinatorUuid, { repeat: next });
+          if (res.zones) state.zones = res.zones;
+          renderCurrentTab();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
       };
     }
 
     const crossfadeBtn = container.querySelector('#btn-crossfade');
     if (crossfadeBtn) {
       crossfadeBtn.onclick = async () => {
-        const res = await api.setPlayMode(zone.coordinatorUuid, {
-          crossfade: !zone.playMode.crossfade,
-        });
-        if (res.zones) state.zones = res.zones;
-        renderCurrentTab();
+        try {
+          const res = await api.setPlayMode(zone.coordinatorUuid, {
+            crossfade: !zone.playMode.crossfade,
+          });
+          if (res.zones) state.zones = res.zones;
+          renderCurrentTab();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
       };
     }
 
@@ -2153,9 +2157,13 @@
 
     container.querySelectorAll('[data-zone-toggle]').forEach((btn) => {
       btn.onclick = async () => {
-        const res = await api.transport(btn.dataset.zoneToggle, 'toggle');
-        if (res.zones) state.zones = res.zones;
-        renderCurrentTab();
+        try {
+          const res = await api.transport(btn.dataset.zoneToggle, 'toggle');
+          if (res.zones) state.zones = res.zones;
+          renderCurrentTab();
+        } catch (err) {
+          toast(err.message, 'error');
+        }
       };
     });
 
