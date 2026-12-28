@@ -28,3 +28,5 @@ services:
       DB_PATH: /app/data/sonosremote.db
     volumes:
       - ${DATA_DIR:-./data}:/app/data
+    labels:
+      - "net.unraid.docker.webui=http://[IP]:[PORT:${PORT:-3050}]/"
