@@ -29,21 +29,32 @@ function verifyToken(token, config) {
   return jwt.verify(token, config.jwtSecret);
 }
 
-function setAuthCookie(res, token, config) {
+function resolveCookieSecure(req, config) {
+  if (config.cookieSecure === true) return true;
+  if (config.cookieSecure === false) return false;
+  if (!req) return Boolean(config.isProd);
+  const proto = String(req.headers && req.headers['x-forwarded-proto'] || '')
+    .split(',')[0]
+    .trim()
+    .toLowerCase();
+  return Boolean(req.secure || proto === 'https');
+}
+
+function setAuthCookie(res, token, config, req) {
   res.cookie(config.cookieName, token, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: Boolean(config.cookieSecure),
+    secure: resolveCookieSecure(req, config),
     path: '/',
     maxAge: 14 * 24 * 60 * 60 * 1000,
   });
 }
 
-function clearAuthCookie(res, config) {
+function clearAuthCookie(res, config, req) {
   res.clearCookie(config.cookieName, {
     httpOnly: true,
     sameSite: 'lax',
-    secure: Boolean(config.cookieSecure),
+    secure: resolveCookieSecure(req, config),
     path: '/',
   });
 }
@@ -77,7 +88,7 @@ function createAuthMiddleware(db, config) {
       const payload = verifyToken(token, config);
       const user = db.getUserById(payload.sub);
       if (!user || !user.is_active) {
-        clearAuthCookie(res, config);
+        clearAuthCookie(res, config, req);
         return res.status(401).json({ error: 'Account disabled or not found' });
       }
       req.user = {
@@ -88,7 +99,7 @@ function createAuthMiddleware(db, config) {
       };
       return next();
     } catch {
-      clearAuthCookie(res, config);
+      clearAuthCookie(res, config, req);
       return res.status(401).json({ error: 'Invalid or expired session' });
     }
   }

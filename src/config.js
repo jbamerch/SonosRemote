@@ -97,8 +97,11 @@ function loadConfig(env = process.env) {
     jwtSecret,
     jwtExpiresIn: env.JWT_EXPIRES_IN || '14d',
     cookieName: 'sonosremote_token',
+    // 'auto' sets Secure=true on HTTPS/Cloudflare Tunnel and Secure=false on direct LAN HTTP
     cookieSecure:
-      env.COOKIE_SECURE !== undefined ? env.COOKIE_SECURE === 'true' : isProd,
+      env.COOKIE_SECURE !== undefined && env.COOKIE_SECURE !== ''
+        ? env.COOKIE_SECURE === 'true'
+        : 'auto',
     adminName: env.ADMIN_NAME || 'Admin',
     adminEmail: (env.ADMIN_EMAIL || 'admin@example.com').trim().toLowerCase(),
     adminPassword: env.ADMIN_PASSWORD || 'ChangeMe123!',

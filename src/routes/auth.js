@@ -41,7 +41,7 @@ function createAuthRouter({ db, config, requireAuth }) {
     }
 
     const token = signToken(user, config);
-    setAuthCookie(res, token, config);
+    setAuthCookie(res, token, config, req);
 
     db.addAuditLog({
       userId: user.id,
@@ -68,7 +68,7 @@ function createAuthRouter({ db, config, requireAuth }) {
   });
 
   router.post('/logout', requireAuth, (req, res) => {
-    clearAuthCookie(res, config);
+    clearAuthCookie(res, config, req);
     db.addAuditLog({
       userId: req.user.id,
       userName: req.user.name,

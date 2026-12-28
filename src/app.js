@@ -51,7 +51,7 @@ async function createApp(config) {
   const app = express();
   app.set('trust proxy', config.trustProxy);
 
-  // Security headers via helmet (configured cleanly for PWA + proxied/CDN album art)
+  // Security headers via helmet (configured cleanly for both LAN HTTP & HTTPS reverse proxies)
   app.use(
     helmet({
       contentSecurityPolicy: {
@@ -66,8 +66,13 @@ async function createApp(config) {
           objectSrc: ["'none'"],
           baseUri: ["'self'"],
           frameAncestors: ["'none'"],
+          // Do not force HTTPS upgrades on LAN HTTP (Cloudflare/proxy handles HTTPS at the edge)
+          upgradeInsecureRequests: null,
         },
       },
+      hsts: false,
+      crossOriginOpenerPolicy: false,
+      originAgentCluster: false,
       crossOriginEmbedderPolicy: false,
     })
   );
