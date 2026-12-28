@@ -46,6 +46,13 @@ class SonosController extends EventEmitter {
     return this.provider.getSpeakerIp(speakerId);
   }
 
+  getFirstSpeakerIp() {
+    if (typeof this.provider.getFirstSpeakerIp === 'function') {
+      return this.provider.getFirstSpeakerIp();
+    }
+    return null;
+  }
+
   getSpeakerCount() {
     return this.provider.getSpeakerCount();
   }

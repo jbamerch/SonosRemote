@@ -1,4 +1,6 @@
 const crypto = require('crypto');
+const fs = require('fs');
+const path = require('path');
 const os = require('os');
 const { execFile, spawn } = require('child_process');
 const { URL } = require('url');
@@ -25,27 +27,45 @@ function isValidYoutubeUrl(rawUrl) {
   }
 }
 
-function getLanIp(config = {}) {
+function getLanIp(config = {}, peerIp = null, interfacesOverride = null) {
   if (config.publicLanHost && String(config.publicLanHost).trim()) {
     return String(config.publicLanHost).trim();
   }
-  const nets = os.networkInterfaces();
+  const nets = interfacesOverride || os.networkInterfaces();
   const candidates = [];
-  for (const entries of Object.values(nets)) {
+  for (const [ifaceName, entries] of Object.entries(nets)) {
     for (const info of entries || []) {
       if (info.family === 'IPv4' && !info.internal) {
-        candidates.push(info.address);
+        candidates.push({ name: ifaceName, address: info.address });
       }
     }
   }
-  // Prefer typical RFC1918 LAN addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
-  const privateIp = candidates.find(
-    (ip) =>
-      ip.startsWith('192.168.') ||
-      ip.startsWith('10.') ||
-      /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+
+  // 1. Best match: same /24 subnet as a discovered Sonos speaker (avoids docker0 172.17.0.1 on Unraid!)
+  if (peerIp && /^(\d{1,3}\.){3}\d{1,3}$/.test(peerIp)) {
+    const prefix24 = peerIp.split('.').slice(0, 3).join('.') + '.';
+    const same24 = candidates.find((c) => c.address.startsWith(prefix24));
+    if (same24) return same24.address;
+
+    const prefix16 = peerIp.split('.').slice(0, 2).join('.') + '.';
+    const same16 = candidates.find((c) => c.address.startsWith(prefix16));
+    if (same16) return same16.address;
+  }
+
+  // 2. Avoid Docker bridge / virtual interfaces (docker0, br-*, veth*, virbr*)
+  const nonDocker = candidates.filter(
+    (c) => !/^(docker|veth|virbr|br-[0-9a-f]|cni|flannel|wg)/i.test(c.name)
   );
-  return privateIp || candidates[0] || '127.0.0.1';
+  const pool = nonDocker.length > 0 ? nonDocker : candidates;
+
+  // 3. Prefer typical LAN addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
+  const privateIp = pool.find(
+    (c) =>
+      c.address.startsWith('192.168.') ||
+      c.address.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(c.address)
+  );
+  return (privateIp || pool[0] || { address: '127.0.0.1' }).address;
 }
 
 function execFileAsync(bin, args, timeoutMs = 15000) {
@@ -66,6 +86,45 @@ class MediaStreamProxy {
     this.tokens = new Map(); // token -> { type, url, title, buffer, createdAt }
     this.ytDlpChecked = false;
     this.ytDlpAvailable = false;
+    this.cookiesPath =
+      config.dbPath && config.dbPath !== ':memory:'
+        ? path.join(path.dirname(config.dbPath), 'youtube-cookies.txt')
+        : path.join(os.tmpdir(), 'sonosremote-youtube-cookies.txt');
+  }
+
+  hasYoutubeCookies() {
+    try {
+      const stat = fs.statSync(this.cookiesPath);
+      return stat.isFile() && stat.size > 20;
+    } catch {
+      return false;
+    }
+  }
+
+  saveYoutubeCookies(rawText) {
+    const text = String(rawText || '').trim();
+    if (!text || text.length < 20) {
+      throw new Error('Paste valid Netscape cookies.txt content from YouTube');
+    }
+    if (text.length > 512 * 1024) {
+      throw new Error('cookies.txt file is too large (max 512 KB)');
+    }
+    fs.mkdirSync(path.dirname(this.cookiesPath), { recursive: true });
+    fs.writeFileSync(this.cookiesPath, `${text}\n`, { mode: 0o600 });
+    return true;
+  }
+
+  deleteYoutubeCookies() {
+    try {
+      fs.unlinkSync(this.cookiesPath);
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  getYtDlpCookieArgs() {
+    return this.hasYoutubeCookies() ? ['--cookies', this.cookiesPath] : [];
   }
 
   async checkYoutubeTools() {
@@ -95,11 +154,11 @@ class MediaStreamProxy {
     }
   }
 
-  registerToken(entry) {
+  registerToken(entry, peerIp = null) {
     this.pruneExpired();
     const token = crypto.randomBytes(24).toString('hex');
     this.tokens.set(token, { ...entry, createdAt: Date.now() });
-    const host = getLanIp(this.config);
+    const host = getLanIp(this.config, peerIp);
     const port = this.config.port || 3050;
     const httpUrl = `http://${host}:${port}/api/stream/${token}.mp3`;
     const sonosRadioUri = `x-rincon-mp3radio://${host}:${port}/api/stream/${token}.mp3`;
@@ -166,6 +225,7 @@ class MediaStreamProxy {
     const stdout = await execFileAsync(
       'yt-dlp',
       [
+        ...this.getYtDlpCookieArgs(),
         `ytsearch${count}:${q}`,
         '--dump-json',
         '--flat-playlist',
@@ -203,7 +263,7 @@ class MediaStreamProxy {
     return results;
   }
 
-  async createYoutubeStream(url, title = 'YouTube Audio') {
+  async createYoutubeStream(url, title = 'YouTube Audio', peerIp = null) {
     if (!isValidYoutubeUrl(url)) {
       throw new Error('Provide a valid YouTube URL (youtube.com or youtu.be)');
     }
@@ -215,29 +275,35 @@ class MediaStreamProxy {
       }
     }
 
-    return this.registerToken({
-      type: 'youtube',
-      url: url.trim(),
-      title: String(title || 'YouTube Audio').trim(),
-    });
+    return this.registerToken(
+      {
+        type: 'youtube',
+        url: url.trim(),
+        title: String(title || 'YouTube Audio').trim(),
+      },
+      peerIp
+    );
   }
 
   /**
    * Generates an MP3 buffer for Home Intercom TTS announcements.
    * Tries Google Translate TTS first (crisp natural voice), falls back to local espeak-ng + ffmpeg.
    */
-  async createAnnouncementStream(text, lang = 'en') {
+  async createAnnouncementStream(text, lang = 'en', peerIp = null) {
     const cleanText = String(text || '').trim().slice(0, 200);
     if (!cleanText) {
       throw new Error('Announcement text is required (max 200 characters)');
     }
 
     if (this.config.mockSonos) {
-      return this.registerToken({
-        type: 'tts',
-        title: cleanText,
-        buffer: Buffer.from('ID3MOCKMP3'),
-      });
+      return this.registerToken(
+        {
+          type: 'tts',
+          title: cleanText,
+          buffer: Buffer.from('ID3MOCKMP3'),
+        },
+        peerIp
+      );
     }
 
     let mp3Buffer = null;
@@ -296,11 +362,14 @@ class MediaStreamProxy {
       });
     }
 
-    return this.registerToken({
-      type: 'tts',
-      title: cleanText,
-      buffer: mp3Buffer,
-    });
+    return this.registerToken(
+      {
+        type: 'tts',
+        title: cleanText,
+        buffer: mp3Buffer,
+      },
+      peerIp
+    );
   }
 
   /**
@@ -334,6 +403,7 @@ class MediaStreamProxy {
         }
 
         const ytdlp = spawn('yt-dlp', [
+          ...this.getYtDlpCookieArgs(),
           '-f',
           'bestaudio/best',
           '--no-playlist',

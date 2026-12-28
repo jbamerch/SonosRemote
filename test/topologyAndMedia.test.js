@@ -1,7 +1,11 @@
 const { describe, it } = require('node:test');
 const assert = require('node:assert/strict');
-const { analyzeZoneGroups } = require('../src/sonos/realProvider');
-const { isValidYoutubeUrl } = require('../src/media/streamProxy');
+const {
+  analyzeZoneGroups,
+  isQueueContainerUri,
+  buildRadioDidlMetadata,
+} = require('../src/sonos/realProvider');
+const { isValidYoutubeUrl, getLanIp } = require('../src/media/streamProxy');
 
 describe('Bonded Speaker Filtering (Stereo Pair + Sub Mini)', () => {
   it('filters out invisible stereo pair right speaker and bonded Sub Mini while keeping primary room', () => {
@@ -93,5 +97,44 @@ describe('Pause All skips TV / HDMI Audio', () => {
     const patio = zones.find((z) => z.coordinatorName === 'Patio');
     assert.equal(dining.isPlaying, true);
     assert.equal(patio.isPlaying, false);
+  });
+});
+
+describe('Sonos Container Favorites & Subnet-Aware LAN IP', () => {
+  it('identifies YouTube Music / Spotify / Sonos Playlist containers for queue playback', () => {
+    assert.equal(
+      isQueueContainerUri('x-rincon-cpcontainer:1006206cplaylist?sid=284', ''),
+      true
+    );
+    assert.equal(
+      isQueueContainerUri('file:///jffs/settings/savedqueues.rsq#0', ''),
+      true
+    );
+    assert.equal(
+      isQueueContainerUri('x-sonos-http:song123.mp3', '<upnp:class>object.container.playlistContainer</upnp:class>'),
+      true
+    );
+    assert.equal(
+      isQueueContainerUri('x-rincon-mp3radio://192.168.1.77:3050/api/stream/abc.mp3', ''),
+      false
+    );
+  });
+
+  it('builds valid DIDL-Lite radio metadata with escaped XML', () => {
+    const xml = buildRadioDidlMetadata(
+      'x-rincon-mp3radio://192.168.1.77:3050/api/stream/abc.mp3',
+      'Rock & Roll <Live>'
+    );
+    assert.ok(xml.includes('object.item.audioItem.audioBroadcast'));
+    assert.ok(xml.includes('Rock &amp; Roll &lt;Live&gt;'));
+  });
+
+  it('prefers host LAN IP matching Sonos speaker subnet over docker0 172.17.0.1', () => {
+    const fakeIfaces = {
+      docker0: [{ family: 'IPv4', internal: false, address: '172.17.0.1' }],
+      br0: [{ family: 'IPv4', internal: false, address: '192.168.1.77' }],
+    };
+    assert.equal(getLanIp({}, '192.168.1.50', fakeIfaces), '192.168.1.77');
+    assert.equal(getLanIp({}, null, fakeIfaces), '192.168.1.77');
   });
 });

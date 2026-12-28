@@ -229,6 +229,11 @@
     getAlarms: () => request('/api/alarms'),
     toggleAlarm: (id, enabled) =>
       request(`/api/alarms/${id}`, { method: 'PATCH', body: { enabled } }),
+    getYoutubeCookiesStatus: () => request('/api/youtube-cookies/status'),
+    saveYoutubeCookies: (cookies) =>
+      request('/api/youtube-cookies', { method: 'PUT', body: { cookies } }),
+    deleteYoutubeCookies: () =>
+      request('/api/youtube-cookies', { method: 'DELETE' }),
 
     getScenes: () => request('/api/scenes'),
     captureScene: (payload) =>

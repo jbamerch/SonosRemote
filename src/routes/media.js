@@ -34,7 +34,8 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
       return res.status(400).json({ error: 'YouTube URL is required' });
     }
 
-    const stream = await streamProxy.createYoutubeStream(url, title);
+    const peerIp = sonos.getSpeakerIp(req.params.uuid) || sonos.getFirstSpeakerIp();
+    const stream = await streamProxy.createYoutubeStream(url, title, peerIp);
 
     if (mode === 'queue' || mode === 'next') {
       await sonos.addToQueue(req.params.uuid, {
@@ -114,7 +115,10 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
       safeVolume = Math.round(n);
     }
 
-    const stream = await streamProxy.createAnnouncementStream(text, lang);
+    const peerIp =
+      (targetUuid !== 'all' ? sonos.getSpeakerIp(targetUuid) : null) ||
+      sonos.getFirstSpeakerIp();
+    const stream = await streamProxy.createAnnouncementStream(text, lang, peerIp);
     await sonos.playAnnouncement({
       targetUuid,
       streamUrl: stream.httpUrl,
@@ -155,6 +159,34 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
     });
     const alarms = await sonos.listAlarms();
     return res.json({ ok: true, alarms });
+  });
+
+  // ---- YouTube Premium Cookies (Admin Only) ----
+  router.get('/youtube-cookies/status', requireAdmin, (req, res) => {
+    res.json({ configured: streamProxy.hasYoutubeCookies() });
+  });
+
+  router.put('/youtube-cookies', requireAdmin, (req, res) => {
+    const { cookies } = req.body || {};
+    streamProxy.saveYoutubeCookies(cookies);
+    db.addAuditLog({
+      userId: req.user.id,
+      userName: req.user.name,
+      action: 'youtube.cookies_saved',
+      summary: 'Saved YouTube Premium cookies.txt',
+    });
+    res.json({ ok: true, configured: true });
+  });
+
+  router.delete('/youtube-cookies', requireAdmin, (req, res) => {
+    streamProxy.deleteYoutubeCookies();
+    db.addAuditLog({
+      userId: req.user.id,
+      userName: req.user.name,
+      action: 'youtube.cookies_deleted',
+      summary: 'Removed YouTube Premium cookies.txt',
+    });
+    res.json({ ok: true, configured: false });
   });
 
   return router;

@@ -49,6 +49,7 @@
     libraryItems: [],
     libraryLoading: false,
     alarms: [],
+    ytCookiesConfigured: false,
     scenes: [],
     schedules: [],
     settings: null,
@@ -1088,6 +1089,34 @@
                   .join('')
           }
         </div>
+      </section>
+
+      <!-- YouTube Premium Cookies (Optional) -->
+      <section class="glass-card rounded-3xl p-5 space-y-3.5">
+        <div class="flex items-center justify-between gap-2">
+          <div>
+            <h2 class="text-base font-bold text-white flex items-center gap-2">
+              <span class="text-rose-400">${icons.get('youtube')}</span> YouTube Account (Optional)
+            </h2>
+            <p class="text-xs text-slate-400 mt-0.5">Optional cookies.txt for your paid YouTube Premium account (higher bitrate, private/age-restricted tracks, anti-bot reliability).</p>
+          </div>
+          <span class="text-[11px] font-semibold px-2.5 py-1 rounded-full shrink-0 ${
+            state.ytCookiesConfigured
+              ? 'bg-emerald-500/20 text-emerald-300 border border-emerald-500/30'
+              : 'bg-white/10 text-slate-400'
+          }">${state.ytCookiesConfigured ? 'Connected' : 'Not set'}</span>
+        </div>
+        <form id="yt-cookies-form" class="space-y-2.5">
+          <textarea name="cookies" rows="3" placeholder="Paste Netscape cookies.txt exported from youtube.com (stored safely in /app/data/youtube-cookies.txt)..." class="input-field text-xs font-mono resize-y"></textarea>
+          <div class="flex gap-2">
+            <button type="submit" class="btn-primary flex-1 text-xs py-2.5">Save YouTube Cookies</button>
+            ${
+              state.ytCookiesConfigured
+                ? '<button id="btn-del-yt-cookies" type="button" class="btn-danger text-xs py-2.5 px-3.5">Remove</button>'
+                : ''
+            }
+          </div>
+        </form>
       </section>
 
       <!-- User Management -->
@@ -2454,6 +2483,32 @@
     const addUserBtn = container.querySelector('#btn-add-user');
     if (addUserBtn) addUserBtn.onclick = () => openUserModal(null);
 
+    const ytCookiesForm = container.querySelector('#yt-cookies-form');
+    if (ytCookiesForm) {
+      ytCookiesForm.onsubmit = async (e) => {
+        e.preventDefault();
+        try {
+          await api.saveYoutubeCookies(ytCookiesForm.cookies.value);
+          state.ytCookiesConfigured = true;
+          ytCookiesForm.reset();
+          renderCurrentTab();
+          toast('YouTube Premium cookies saved!', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+    }
+
+    const delYtBtn = container.querySelector('#btn-del-yt-cookies');
+    if (delYtBtn) {
+      delYtBtn.onclick = async () => {
+        await api.deleteYoutubeCookies();
+        state.ytCookiesConfigured = false;
+        renderCurrentTab();
+        toast('YouTube cookies removed', 'info');
+      };
+    }
+
     container.querySelectorAll('[data-edit-user]').forEach((btn) => {
       btn.onclick = () => {
         const u = state.users.find((x) => String(x.id) === btn.dataset.editUser);
@@ -2581,15 +2636,17 @@
         state.alarms = aRes.alarms || [];
         if (state.activeTab === 'schedules') renderCurrentTab();
       } else if (tab === 'settings' && isAdmin()) {
-        const [setRes, uRes, aRes] = await Promise.all([
+        const [setRes, uRes, aRes, ytRes] = await Promise.all([
           api.getSettings(),
           api.getUsers(),
           api.getAuditLogs(state.auditSearch),
+          api.getYoutubeCookiesStatus().catch(() => ({ configured: false })),
         ]);
         state.settings = setRes.settings;
         state.roomPolicies = setRes.roomPolicies || {};
         state.users = uRes.users || [];
         state.auditLogs = aRes.logs || [];
+        state.ytCookiesConfigured = Boolean(ytRes && ytRes.configured);
         if (state.activeTab === 'settings') renderCurrentTab();
       }
     } catch (err) {

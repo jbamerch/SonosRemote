@@ -59,6 +59,30 @@ function buildSonosPlayMode(shuffle, repeat) {
   return 'NORMAL';
 }
 
+function buildRadioDidlMetadata(uri, title = 'Live Stream') {
+  const safeTitle = String(title || 'Live Stream')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const safeUri = String(uri || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title><upnp:class>object.item.audioItem.audioBroadcast</upnp:class><res protocolInfo="x-rincon-mp3radio:*:audio/mpeg:*">${safeUri}</res></item></DIDL-Lite>`;
+}
+
+function isQueueContainerUri(uri = '', metadata = '') {
+  const u = String(uri || '').toLowerCase();
+  const m = String(metadata || '').toLowerCase();
+  return (
+    u.startsWith('x-rincon-cpcontainer:') ||
+    u.startsWith('x-rincon-playlist:') ||
+    u.includes('savedqueues.rsq') ||
+    m.includes('object.container.')
+  );
+}
+
 /**
  * Pure helper to classify visible room speakers vs bonded invisible satellites
  * (right stereo pair speaker, Sub / Sub Mini, home-theater surrounds) from
@@ -519,6 +543,11 @@ class RealSonosProvider extends EventEmitter {
     return dev ? dev.Host : null;
   }
 
+  getFirstSpeakerIp() {
+    const dev = this.getVisibleDevices()[0] || this.getAllRawDevices()[0];
+    return dev ? dev.Host : null;
+  }
+
   getSpeakerCount() {
     return this.getVisibleDevices().length;
   }
@@ -948,7 +977,7 @@ class RealSonosProvider extends EventEmitter {
           description: item.Artist || item.Album || defaultSource,
           source: inferSourceName(uri, item) || defaultSource,
           uri,
-          metadata: '',
+          metadata: item.ResMD || '',
           albumArtUrl: rewriteAlbumArtUrl(item.AlbumArtUri, dev.Uuid),
         });
       }
@@ -975,7 +1004,7 @@ class RealSonosProvider extends EventEmitter {
       description: 'Sonos Playlist',
       source: 'Sonos Playlist',
       uri: item.TrackUri || '',
-      metadata: '',
+      metadata: item.ResMD || '',
       albumArtUrl: rewriteAlbumArtUrl(item.AlbumArtUri, dev.Uuid),
     }));
   }
@@ -998,19 +1027,56 @@ class RealSonosProvider extends EventEmitter {
     }));
   }
 
-  async playFavorite(uuid, { uri, metadata }) {
+  async playFavorite(uuid, { uri, metadata = '', title = 'Favorite' }) {
     const coord = this.getCoordinator(uuid);
     if (!uri) throw new Error('Favorite URI is required');
-    if (metadata) {
-      await coord.AVTransportService.SetAVTransportURI({
+
+    const playViaQueue = async () => {
+      await coord.AVTransportService.RemoveAllTracksFromQueue({ InstanceID: 0 });
+      const added = await coord.AVTransportService.AddURIToQueue({
         InstanceID: 0,
-        CurrentURI: uri,
-        CurrentURIMetaData: metadata,
+        EnqueuedURI: uri,
+        EnqueuedURIMetaData: metadata || '',
+        DesiredFirstTrackNumberEnqueued: 0,
+        EnqueueAsNext: false,
       });
+      await coord.SwitchToQueue();
+      const firstTrack = Number(added && added.FirstTrackNumberEnqueued) || 1;
+      await coord.SeekTrack(firstTrack);
+      await coord.Play();
+    };
+
+    if (isQueueContainerUri(uri, metadata)) {
+      await playViaQueue();
     } else {
-      await coord.SetAVTransportURI(uri);
+      const effectiveMeta =
+        metadata ||
+        (String(uri).startsWith('x-rincon-mp3radio://')
+          ? buildRadioDidlMetadata(uri, title)
+          : '');
+      try {
+        if (effectiveMeta) {
+          await coord.AVTransportService.SetAVTransportURI({
+            InstanceID: 0,
+            CurrentURI: uri,
+            CurrentURIMetaData: effectiveMeta,
+          });
+        } else {
+          await coord.SetAVTransportURI(uri);
+        }
+        await coord.Play();
+      } catch (err) {
+        const code = Number(err && err.UpnpErrorCode);
+        // Sonos returns 714 (Illegal MIME-Type) or 800 when a playlist/container favorite
+        // must be enqueued into the speaker queue rather than set directly as AVTransportURI.
+        if (code === 714 || code === 800) {
+          await playViaQueue();
+        } else {
+          throw err;
+        }
+      }
     }
-    await coord.Play();
+
     await this.refreshDevicePosition(coord);
     this.scheduleEmit('state.updated');
   }
@@ -1155,4 +1221,9 @@ class RealSonosProvider extends EventEmitter {
   }
 }
 
-module.exports = { RealSonosProvider, analyzeZoneGroups };
+module.exports = {
+  RealSonosProvider,
+  analyzeZoneGroups,
+  isQueueContainerUri,
+  buildRadioDidlMetadata,
+};
