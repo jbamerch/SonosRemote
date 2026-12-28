@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover" />
+  <meta name="theme-color" content="#080a0f" />
+  <meta name="description" content="SonosRemote — Self-hosted remote Sonos controller" />
+
+  <!-- iOS / Apple PWA tags -->
+  <meta name="apple-mobile-web-app-capable" content="yes" />
+  <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+  <meta name="apple-mobile-web-app-title" content="SonosRemote" />
+  <link rel="apple-touch-icon" href="/icons/apple-touch-icon.png" />
+
+  <link rel="manifest" href="/manifest.webmanifest" />
+  <link rel="icon" type="image/svg+xml" href="/icons/icon.svg" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+  <title>SonosRemote</title>
+</head>
+<body class="text-slate-100 antialiased selection:bg-sky-500/30">
+  <!-- Login Screen -->
+  <div id="login-screen" class="hidden fixed inset-0 z-50 flex items-center justify-center px-5 py-8 bg-obsidian-950/95 backdrop-blur-xl">
+    <div class="w-full max-w-sm glass-card rounded-3xl p-7 shadow-2xl">
+      <div class="flex flex-col items-center text-center mb-7">
+        <div class="w-16 h-16 rounded-2xl bg-gradient-to-br from-sky-400/20 to-indigo-500/20 border border-sky-400/30 flex items-center justify-center mb-4 shadow-glow">
+          <img src="/icons/icon.svg" alt="SonosRemote" class="w-12 h-12 rounded-xl" />
+        </div>
+        <h1 class="text-2xl font-bold tracking-tight text-white">SonosRemote</h1>
+        <p class="text-sm text-slate-400 mt-1">Sign in to control your Sonos speakers</p>
+      </div>
+
+      <form id="login-form" class="space-y-4">
+        <div>
+          <label for="login-email" class="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-1.5">Email</label>
+          <input id="login-email" type="email" autocomplete="username" required placeholder="admin@example.com" class="input-field" />
+        </div>
+        <div>
+          <label for="login-password" class="block text-xs font-medium uppercase tracking-wider text-slate-400 mb-1.5">Password</label>
+          <input id="login-password" type="password" autocomplete="current-password" required placeholder="••••••••" class="input-field" />
+        </div>
+
+        <div id="login-error" class="hidden rounded-xl bg-rose-500/15 border border-rose-500/30 px-3.5 py-2.5 text-sm text-rose-300"></div>
+
+        <button id="login-submit" type="submit" class="btn-primary w-full text-base">
+          Sign In
+        </button>
+      </form>
+    </div>
+  </div>
+
+  <!-- Main App Shell -->
+  <div id="app-shell" class="hidden min-h-[100dvh] flex flex-col max-w-2xl mx-auto relative">
+    <!-- Top Header -->
+    <header class="sticky top-0 z-30 glass-panel border-t-0 border-x-0 px-4 pb-3 safe-pt">
+      <div class="flex items-center justify-between gap-3">
+        <div class="flex items-center gap-2.5 min-w-0">
+          <img src="/icons/icon.svg" alt="" class="w-8 h-8 rounded-lg shrink-0" />
+          <div class="min-w-0">
+            <div class="flex items-center gap-2">
+              <h1 id="header-title" class="text-base font-bold tracking-tight text-white truncate">SonosRemote</h1>
+              <span id="mock-badge" class="hidden text-[10px] font-semibold uppercase tracking-wider px-2 py-0.5 rounded-full bg-amber-500/20 text-amber-300 border border-amber-500/30">Mock</span>
+            </div>
+            <div class="flex items-center gap-1.5 text-xs text-slate-400">
+              <span id="sse-dot" class="w-2 h-2 rounded-full bg-emerald-400"></span>
+              <span id="sse-label">Live</span>
+              <span>•</span>
+              <span id="header-user" class="truncate"></span>
+            </div>
+          </div>
+        </div>
+
+        <div class="flex items-center gap-2 shrink-0">
+          <button id="btn-header-pause-all" title="Pause All Speakers" class="touch-target rounded-xl bg-white/5 hover:bg-white/10 border border-white/10 px-3 text-xs font-medium text-slate-300 gap-1.5">
+            <span id="icon-header-pause"></span>
+            <span class="hidden sm:inline">Pause All</span>
+          </button>
+        </div>
+      </div>
+    </header>
+
+    <!-- Main Scrollable Content -->
+    <main id="main-content" class="flex-1 px-4 pt-4 pb-28 space-y-5"></main>
+
+    <!-- Bottom Navigation Bar -->
+    <nav id="bottom-nav" class="fixed bottom-0 left-0 right-0 z-30 glass-panel border-b-0 border-x-0 safe-pb">
+      <div class="max-w-2xl mx-auto grid grid-cols-5 px-2 pt-1.5">
+        <button data-tab="now-playing" class="nav-btn flex flex-col items-center justify-center gap-1 py-1.5 min-h-[52px] rounded-xl text-slate-400 transition">
+          <span class="nav-icon"></span>
+          <span class="text-[11px] font-medium">Playing</span>
+        </button>
+        <button data-tab="rooms" class="nav-btn flex flex-col items-center justify-center gap-1 py-1.5 min-h-[52px] rounded-xl text-slate-400 transition">
+          <span class="nav-icon"></span>
+          <span class="text-[11px] font-medium">Rooms</span>
+        </button>
+        <button data-tab="favorites" class="nav-btn flex flex-col items-center justify-center gap-1 py-1.5 min-h-[52px] rounded-xl text-slate-400 transition">
+          <span class="nav-icon"></span>
+          <span class="text-[11px] font-medium">Favorites</span>
+        </button>
+        <button data-tab="schedules" class="nav-btn flex flex-col items-center justify-center gap-1 py-1.5 min-h-[52px] rounded-xl text-slate-400 transition">
+          <span class="nav-icon"></span>
+          <span class="text-[11px] font-medium">Schedules</span>
+        </button>
+        <button data-tab="settings" class="nav-btn flex flex-col items-center justify-center gap-1 py-1.5 min-h-[52px] rounded-xl text-slate-400 transition">
+          <span class="nav-icon"></span>
+          <span id="nav-settings-label" class="text-[11px] font-medium">Settings</span>
+        </button>
+      </div>
+    </nav>
+  </div>
+
+  <!-- Modal / Bottom Sheet Backdrop -->
+  <div id="modal-root" class="hidden fixed inset-0 z-50 bg-black/70 backdrop-blur-sm flex items-end sm:items-center justify-center p-0 sm:p-4"></div>
+
+  <!-- Toast Stack -->
+  <div id="toast-root" class="fixed top-4 right-4 left-4 sm:left-auto sm:w-80 z-50 pointer-events-none flex flex-col gap-2"></div>
+
+  <script src="/js/icons.js"></script>
+  <script src="/js/api.js"></script>
+  <script src="/js/app.js"></script>
+</body>
+</html>
