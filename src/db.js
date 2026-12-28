@@ -19,7 +19,11 @@ class AppDatabase {
       fs.mkdirSync(dir, { recursive: true });
     }
     this.db = new DatabaseSync(dbPath);
-    this.db.exec('PRAGMA journal_mode = WAL;');
+    try {
+      this.db.exec('PRAGMA journal_mode = WAL;');
+    } catch {
+      // Fallback to default journal mode on filesystems without WAL support
+    }
     this.db.exec('PRAGMA foreign_keys = ON;');
     this.initSchema();
     this.seedDefaults(defaults);
