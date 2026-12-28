@@ -1,0 +1,403 @@
+const crypto = require('crypto');
+const os = require('os');
+const { execFile, spawn } = require('child_process');
+const { URL } = require('url');
+
+const MAX_TOKENS = 40;
+const TOKEN_TTL_MS = 4 * 60 * 60 * 1000; // 4 hours
+
+const ALLOWED_YT_HOSTS = new Set([
+  'youtube.com',
+  'www.youtube.com',
+  'm.youtube.com',
+  'music.youtube.com',
+  'youtu.be',
+]);
+
+function isValidYoutubeUrl(rawUrl) {
+  if (!rawUrl || typeof rawUrl !== 'string') return false;
+  try {
+    const parsed = new URL(rawUrl.trim());
+    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') return false;
+    return ALLOWED_YT_HOSTS.has(parsed.hostname.toLowerCase());
+  } catch {
+    return false;
+  }
+}
+
+function getLanIp(config = {}) {
+  if (config.publicLanHost && String(config.publicLanHost).trim()) {
+    return String(config.publicLanHost).trim();
+  }
+  const nets = os.networkInterfaces();
+  const candidates = [];
+  for (const entries of Object.values(nets)) {
+    for (const info of entries || []) {
+      if (info.family === 'IPv4' && !info.internal) {
+        candidates.push(info.address);
+      }
+    }
+  }
+  // Prefer typical RFC1918 LAN addresses (192.168.x.x, 10.x.x.x, 172.16-31.x.x)
+  const privateIp = candidates.find(
+    (ip) =>
+      ip.startsWith('192.168.') ||
+      ip.startsWith('10.') ||
+      /^172\.(1[6-9]|2\d|3[01])\./.test(ip)
+  );
+  return privateIp || candidates[0] || '127.0.0.1';
+}
+
+function execFileAsync(bin, args, timeoutMs = 15000) {
+  return new Promise((resolve, reject) => {
+    execFile(bin, args, { timeout: timeoutMs, maxBuffer: 4 * 1024 * 1024 }, (err, stdout, stderr) => {
+      if (err) {
+        const msg = (stderr || err.message || 'Command failed').trim();
+        return reject(new Error(msg));
+      }
+      resolve(stdout);
+    });
+  });
+}
+
+class MediaStreamProxy {
+  constructor({ config }) {
+    this.config = config;
+    this.tokens = new Map(); // token -> { type, url, title, buffer, createdAt }
+    this.ytDlpChecked = false;
+    this.ytDlpAvailable = false;
+  }
+
+  async checkYoutubeTools() {
+    if (this.config.mockSonos) return true;
+    if (this.ytDlpChecked) return this.ytDlpAvailable;
+    this.ytDlpChecked = true;
+    try {
+      await execFileAsync('yt-dlp', ['--version'], 4000);
+      await execFileAsync('ffmpeg', ['-version'], 4000);
+      this.ytDlpAvailable = true;
+    } catch {
+      this.ytDlpAvailable = false;
+    }
+    return this.ytDlpAvailable;
+  }
+
+  pruneExpired() {
+    const now = Date.now();
+    for (const [k, v] of this.tokens.entries()) {
+      if (now - v.createdAt > TOKEN_TTL_MS) {
+        this.tokens.delete(k);
+      }
+    }
+    while (this.tokens.size > MAX_TOKENS) {
+      const oldestKey = this.tokens.keys().next().value;
+      this.tokens.delete(oldestKey);
+    }
+  }
+
+  registerToken(entry) {
+    this.pruneExpired();
+    const token = crypto.randomBytes(24).toString('hex');
+    this.tokens.set(token, { ...entry, createdAt: Date.now() });
+    const host = getLanIp(this.config);
+    const port = this.config.port || 3050;
+    const httpUrl = `http://${host}:${port}/api/stream/${token}.mp3`;
+    const sonosRadioUri = `x-rincon-mp3radio://${host}:${port}/api/stream/${token}.mp3`;
+    return { token, httpUrl, sonosRadioUri };
+  }
+
+  getTokenEntry(token) {
+    const clean = String(token || '').replace(/\.mp3$/i, '');
+    const entry = this.tokens.get(clean);
+    if (!entry) return null;
+    if (Date.now() - entry.createdAt > TOKEN_TTL_MS) {
+      this.tokens.delete(clean);
+      return null;
+    }
+    return entry;
+  }
+
+  async searchYoutube(query, limit = 10) {
+    const q = String(query || '').trim();
+    if (!q || q.length > 150) {
+      throw new Error('Search query must be 1–150 characters');
+    }
+
+    if (this.config.mockSonos) {
+      return [
+        {
+          id: 'dQw4w9WgXcQ',
+          title: `${q} — Live Acoustic Session`,
+          channel: 'SonosRemote Sessions',
+          durationSeconds: 245,
+          url: 'https://www.youtube.com/watch?v=dQw4w9WgXcQ',
+          thumbnail: null,
+          source: 'YouTube',
+        },
+        {
+          id: 'jfKfPfyJRdk',
+          title: `${q} — Chill Lo-Fi Mix`,
+          channel: 'Lofi Beats',
+          durationSeconds: 3600,
+          url: 'https://www.youtube.com/watch?v=jfKfPfyJRdk',
+          thumbnail: null,
+          source: 'YouTube',
+        },
+        {
+          id: '5qap5aO4i9A',
+          title: `${q} — Evening Lounge Mix`,
+          channel: 'Ambient Club',
+          durationSeconds: 1840,
+          url: 'https://www.youtube.com/watch?v=5qap5aO4i9A',
+          thumbnail: null,
+          source: 'YouTube',
+        },
+      ];
+    }
+
+    const available = await this.checkYoutubeTools();
+    if (!available) {
+      throw new Error(
+        'YouTube search requires yt-dlp and ffmpeg (bundled in the Docker image).'
+      );
+    }
+
+    const count = Math.max(1, Math.min(15, Number(limit) || 10));
+    const stdout = await execFileAsync(
+      'yt-dlp',
+      [
+        `ytsearch${count}:${q}`,
+        '--dump-json',
+        '--flat-playlist',
+        '--no-warnings',
+        '--skip-download',
+      ],
+      20000
+    );
+
+    const results = [];
+    for (const line of stdout.split('\n')) {
+      const trimmed = line.trim();
+      if (!trimmed) continue;
+      try {
+        const item = JSON.parse(trimmed);
+        const videoId = item.id;
+        if (!videoId) continue;
+        const thumb =
+          (Array.isArray(item.thumbnails) && item.thumbnails.length > 0
+            ? item.thumbnails[item.thumbnails.length - 1].url
+            : item.thumbnail) || `https://i.ytimg.com/vi/${videoId}/hqdefault.jpg`;
+        results.push({
+          id: videoId,
+          title: item.title || 'YouTube Video',
+          channel: item.channel || item.uploader || 'YouTube',
+          durationSeconds: Number(item.duration) || 0,
+          url: `https://www.youtube.com/watch?v=${videoId}`,
+          thumbnail: thumb.startsWith('https://') ? thumb : null,
+          source: 'YouTube',
+        });
+      } catch {
+        // skip unparseable line
+      }
+    }
+    return results;
+  }
+
+  async createYoutubeStream(url, title = 'YouTube Audio') {
+    if (!isValidYoutubeUrl(url)) {
+      throw new Error('Provide a valid YouTube URL (youtube.com or youtu.be)');
+    }
+
+    if (!this.config.mockSonos) {
+      const available = await this.checkYoutubeTools();
+      if (!available) {
+        throw new Error('yt-dlp and ffmpeg are required for YouTube playback.');
+      }
+    }
+
+    return this.registerToken({
+      type: 'youtube',
+      url: url.trim(),
+      title: String(title || 'YouTube Audio').trim(),
+    });
+  }
+
+  /**
+   * Generates an MP3 buffer for Home Intercom TTS announcements.
+   * Tries Google Translate TTS first (crisp natural voice), falls back to local espeak-ng + ffmpeg.
+   */
+  async createAnnouncementStream(text, lang = 'en') {
+    const cleanText = String(text || '').trim().slice(0, 200);
+    if (!cleanText) {
+      throw new Error('Announcement text is required (max 200 characters)');
+    }
+
+    if (this.config.mockSonos) {
+      return this.registerToken({
+        type: 'tts',
+        title: cleanText,
+        buffer: Buffer.from('ID3MOCKMP3'),
+      });
+    }
+
+    let mp3Buffer = null;
+
+    // 1. Try crisp Google Translate TTS MP3 (no API key required)
+    try {
+      const ttsUrl =
+        `https://translate.google.com/translate_tts?ie=UTF-8&client=tw-ob&tl=${encodeURIComponent(lang)}` +
+        `&q=${encodeURIComponent(cleanText)}`;
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 6000);
+      try {
+        const res = await fetch(ttsUrl, {
+          signal: controller.signal,
+          headers: { 'User-Agent': 'Mozilla/5.0' },
+        });
+        if (res.ok) {
+          const buf = Buffer.from(await res.arrayBuffer());
+          if (buf.length > 256) mp3Buffer = buf;
+        }
+      } finally {
+        clearTimeout(timer);
+      }
+    } catch {
+      // fall through to offline espeak-ng
+    }
+
+    // 2. Fallback to offline espeak-ng -> ffmpeg MP3
+    if (!mp3Buffer) {
+      mp3Buffer = await new Promise((resolve, reject) => {
+        const espeak = spawn('espeak-ng', ['--stdout', cleanText]);
+        const ffmpeg = spawn('ffmpeg', [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          'pipe:0',
+          '-f',
+          'mp3',
+          '-ab',
+          '128k',
+          'pipe:1',
+        ]);
+        const chunks = [];
+        espeak.stdout.pipe(ffmpeg.stdin);
+        ffmpeg.stdout.on('data', (c) => chunks.push(c));
+        espeak.on('error', reject);
+        ffmpeg.on('error', reject);
+        ffmpeg.on('close', (code) => {
+          if (code === 0 && chunks.length > 0) {
+            resolve(Buffer.concat(chunks));
+          } else {
+            reject(new Error('Failed to synthesize announcement audio'));
+          }
+        });
+      });
+    }
+
+    return this.registerToken({
+      type: 'tts',
+      title: cleanText,
+      buffer: mp3Buffer,
+    });
+  }
+
+  /**
+   * Express handler for GET/HEAD /api/stream/:token (called directly by Sonos speakers on LAN).
+   * Strictly gated by 256-bit unguessable token created by an authenticated user.
+   */
+  createHttpHandler() {
+    return (req, res) => {
+      const entry = this.getTokenEntry(req.params.token);
+      if (!entry) {
+        return res.status(404).end();
+      }
+
+      if (entry.type === 'tts') {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Length', String(entry.buffer.length));
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'no-store');
+        if (req.method === 'HEAD') return res.status(200).end();
+        return res.status(200).send(entry.buffer);
+      }
+
+      if (entry.type === 'youtube') {
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Cache-Control', 'no-store');
+        res.setHeader('icy-name', entry.title.replace(/[\r\n]/g, ' ').slice(0, 80));
+        if (req.method === 'HEAD') return res.status(200).end();
+
+        if (this.config.mockSonos) {
+          return res.status(200).send(Buffer.from('ID3MOCKYOUTUBE'));
+        }
+
+        const ytdlp = spawn('yt-dlp', [
+          '-f',
+          'bestaudio/best',
+          '--no-playlist',
+          '--no-warnings',
+          '-o',
+          '-',
+          entry.url,
+        ]);
+
+        const ffmpeg = spawn('ffmpeg', [
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          'pipe:0',
+          '-vn',
+          '-f',
+          'mp3',
+          '-ab',
+          '192k',
+          '-ar',
+          '44100',
+          '-ac',
+          '2',
+          'pipe:1',
+        ]);
+
+        ytdlp.stdout.pipe(ffmpeg.stdin);
+        ffmpeg.stdout.pipe(res);
+
+        const cleanup = () => {
+          try {
+            ytdlp.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+          try {
+            ffmpeg.kill('SIGKILL');
+          } catch {
+            // ignore
+          }
+        };
+
+        req.on('close', cleanup);
+        res.on('close', cleanup);
+        ytdlp.on('error', () => {
+          cleanup();
+          if (!res.headersSent) res.status(502).end();
+        });
+        ffmpeg.on('error', () => {
+          cleanup();
+          if (!res.headersSent) res.status(502).end();
+        });
+        ytdlp.stdin?.end();
+        return undefined;
+      }
+
+      return res.status(404).end();
+    };
+  }
+}
+
+module.exports = {
+  MediaStreamProxy,
+  isValidYoutubeUrl,
+  getLanIp,
+};

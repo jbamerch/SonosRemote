@@ -163,8 +163,24 @@ class SonosController extends EventEmitter {
     return this.provider.groupSpeakers(params);
   }
 
+  async transferPlayback(sourceUuid, targetUuid) {
+    return this.provider.transferPlayback(sourceUuid, targetUuid);
+  }
+
+  async switchSource(uuid, source) {
+    return this.provider.switchSource(uuid, source);
+  }
+
   async getQueue(uuid) {
     return this.provider.getQueue(uuid);
+  }
+
+  async addToQueue(uuid, payload) {
+    return this.provider.addToQueue(uuid, payload);
+  }
+
+  async saveQueueAsPlaylist(uuid, title) {
+    return this.provider.saveQueueAsPlaylist(uuid, title);
   }
 
   async playQueueIndex(uuid, index) {
@@ -185,6 +201,22 @@ class SonosController extends EventEmitter {
 
   async getPlaylists() {
     return this.provider.getPlaylists();
+  }
+
+  async browseLibrary(objectId) {
+    return this.provider.browseLibrary(objectId);
+  }
+
+  async listAlarms() {
+    return this.provider.listAlarms();
+  }
+
+  async patchAlarm(id, patch) {
+    return this.provider.patchAlarm(id, patch);
+  }
+
+  async playAnnouncement(opts) {
+    return this.provider.playAnnouncement(opts);
   }
 
   async playFavorite(uuid, payload) {

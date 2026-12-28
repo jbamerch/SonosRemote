@@ -112,6 +112,7 @@ function loadConfig(env = process.env) {
     mockSonos: String(env.MOCK_SONOS || '').toLowerCase() === 'true',
     dbPath: env.DB_PATH || defaultDbPath,
     corsOrigin: (env.CORS_ORIGIN || '').trim(),
+    publicLanHost: (env.PUBLIC_LAN_HOST || '').trim(),
   };
 }
 

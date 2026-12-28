@@ -21,7 +21,7 @@ ENV NODE_ENV=production
 ENV PORT=3050
 ENV DB_PATH=/app/data/sonosremote.db
 
-RUN apk add --no-cache su-exec
+RUN apk add --no-cache su-exec ffmpeg yt-dlp espeak-ng
 
 COPY --from=builder /app/package.json ./package.json
 COPY --from=builder /app/node_modules ./node_modules

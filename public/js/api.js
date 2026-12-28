@@ -145,6 +145,16 @@
       }),
     group: (payload) =>
       request('/api/zones/group', { method: 'POST', body: payload }),
+    transferPlayback: (uuid, targetUuid) =>
+      request(`/api/zones/${encodeURIComponent(uuid)}/transfer`, {
+        method: 'POST',
+        body: { targetUuid },
+      }),
+    switchSource: (uuid, source) =>
+      request(`/api/zones/${encodeURIComponent(uuid)}/source`, {
+        method: 'POST',
+        body: { source },
+      }),
     setAudioSettings: (uuid, payload) =>
       request(`/api/zones/${encodeURIComponent(uuid)}/audio-settings`, {
         method: 'POST',
@@ -157,6 +167,16 @@
       }),
 
     getQueue: (uuid) => request(`/api/zones/${encodeURIComponent(uuid)}/queue`),
+    addToQueue: (uuid, payload) =>
+      request(`/api/zones/${encodeURIComponent(uuid)}/queue/add`, {
+        method: 'POST',
+        body: payload,
+      }),
+    saveQueue: (uuid, title) =>
+      request(`/api/zones/${encodeURIComponent(uuid)}/queue/save`, {
+        method: 'POST',
+        body: { title },
+      }),
     playQueueIndex: (uuid, index) =>
       request(`/api/zones/${encodeURIComponent(uuid)}/queue/play`, {
         method: 'POST',
@@ -184,6 +204,31 @@
         method: 'POST',
         body: { url, title },
       }),
+
+    searchRadio: ({ q = '', tag = '' } = {}) => {
+      const p = new URLSearchParams();
+      if (q) p.set('q', q);
+      if (tag) p.set('tag', tag);
+      return request(`/api/media/radio?${p.toString()}`);
+    },
+    searchYoutube: (q) =>
+      request(`/api/media/youtube/search?q=${encodeURIComponent(q)}`),
+    playYoutube: (uuid, payload) =>
+      request(`/api/zones/${encodeURIComponent(uuid)}/play-youtube`, {
+        method: 'POST',
+        body: payload,
+      }),
+    browseLibrary: (id = 'A:ARTIST') =>
+      request(`/api/media/library?id=${encodeURIComponent(id)}`),
+    getBookmarks: () => request('/api/bookmarks'),
+    saveBookmark: (payload) =>
+      request('/api/bookmarks', { method: 'POST', body: payload }),
+    deleteBookmark: (id) => request(`/api/bookmarks/${id}`, { method: 'DELETE' }),
+    announce: (payload) =>
+      request('/api/intercom/announce', { method: 'POST', body: payload }),
+    getAlarms: () => request('/api/alarms'),
+    toggleAlarm: (id, enabled) =>
+      request(`/api/alarms/${id}`, { method: 'PATCH', body: { enabled } }),
 
     getScenes: () => request('/api/scenes'),
     captureScene: (payload) =>

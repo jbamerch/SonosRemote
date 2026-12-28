@@ -11,12 +11,14 @@ const { SonosController } = require('./sonos/manager');
 const { SseHub } = require('./sse');
 const { ScheduleWorker } = require('./scheduler');
 const { createArtProxyHandler } = require('./artProxy');
+const { MediaStreamProxy } = require('./media/streamProxy');
 
 const { createAuthRouter } = require('./routes/auth');
 const { createZonesRouter } = require('./routes/zones');
 const { createSchedulesRouter } = require('./routes/schedules');
 const { createScenesRouter } = require('./routes/scenes');
 const { createAdminRouter } = require('./routes/admin');
+const { createMediaRouter } = require('./routes/media');
 
 async function createApp(config) {
   const db = new AppDatabase(config.dbPath, {
@@ -30,6 +32,7 @@ async function createApp(config) {
   const sonos = new SonosController({ config, db });
   const sse = new SseHub();
   const scheduler = new ScheduleWorker({ db, sonos, sse });
+  const streamProxy = new MediaStreamProxy({ config });
 
   // Wire live Sonos state & topology updates into SSE broadcasts
   sonos.on('state.updated', () => {
@@ -114,6 +117,12 @@ async function createApp(config) {
   // Auth routes (/api/auth/login is public; others requireAuth)
   app.use('/api/auth', createAuthRouter({ db, config, requireAuth }));
 
+  // Token-gated LAN audio stream endpoint consumed directly by Sonos speakers
+  // (YouTube audio & Intercom TTS announcements). Protected by 256-bit random tokens.
+  const streamHandler = streamProxy.createHttpHandler();
+  app.get('/api/stream/:token', streamHandler);
+  app.head('/api/stream/:token', streamHandler);
+
   // Default-deny barrier: every remaining /api/* route requires an authenticated session
   app.use('/api', requireAuth);
 
@@ -134,6 +143,7 @@ async function createApp(config) {
 
   // Feature routers
   app.use('/api', createZonesRouter({ sonos, db }));
+  app.use('/api', createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }));
   app.use('/api', createSchedulesRouter({ db, scheduler, sse, requireAdmin }));
   app.use('/api', createScenesRouter({ db, sonos, sse, requireAdmin }));
   app.use('/api', createAdminRouter({ db, sonos, sse, requireAdmin }));

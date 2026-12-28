@@ -37,6 +37,18 @@
     favorites: [],
     playlists: [],
     recentlyPlayed: [],
+    bookmarks: [],
+    radioStations: [],
+    radioTag: 'top',
+    radioQuery: '',
+    radioLoading: false,
+    ytQuery: '',
+    ytResults: [],
+    ytLoading: false,
+    libraryStack: [{ id: 'A:ARTIST', label: 'Artists' }],
+    libraryItems: [],
+    libraryLoading: false,
+    alarms: [],
     scenes: [],
     schedules: [],
     settings: null,
@@ -45,7 +57,7 @@
     auditLogs: [],
     auditSearch: '',
     favSearch: '',
-    favFilter: 'all',
+    favFilter: 'favorites',
     expandedZones: new Set(),
     showNowPlayingMembers: false,
     draggingSlider: false,
@@ -231,6 +243,65 @@
   }
 
   // ---- View Renderers ----
+  function getAmbientGlowClass(track) {
+    const key = `${(track && track.title) || ''}:${(track && track.source) || ''}`;
+    let hash = 0;
+    for (let i = 0; i < key.length; i++) hash = (hash * 31 + key.charCodeAt(i)) >>> 0;
+    const glows = [
+      'bg-sky-500/25',
+      'bg-indigo-500/25',
+      'bg-amber-500/20',
+      'bg-emerald-500/20',
+      'bg-rose-500/20',
+      'bg-violet-500/25',
+      'bg-cyan-500/25',
+    ];
+    return glows[hash % glows.length];
+  }
+
+  function renderMiniPlayer() {
+    const root = document.getElementById('mini-player');
+    if (!root) return;
+    const zone = getSelectedZone();
+    if (!state.user || state.activeTab === 'now-playing' || !zone) {
+      root.classList.add('hidden');
+      root.innerHTML = '';
+      return;
+    }
+
+    const track = zone.track;
+    root.classList.remove('hidden');
+    root.innerHTML = `
+      <div class="max-w-2xl mx-auto pointer-events-auto glass-panel rounded-2xl border border-white/15 px-3 py-2 flex items-center gap-3 shadow-2xl">
+        <button id="mini-open" class="flex-1 flex items-center gap-3 min-w-0 text-left">
+          <img src="${esc((track && track.albumArtUrl) || '/icons/icon.svg')}" alt="" class="w-10 h-10 rounded-xl object-cover shrink-0 bg-obsidian-950" />
+          <div class="min-w-0">
+            <div class="text-xs font-bold text-white truncate">${esc(track ? track.title : zone.name)}</div>
+            <div class="text-[11px] text-sky-300 truncate">${esc(zone.name)}${track && track.artist ? ` • ${esc(track.artist)}` : ''}</div>
+          </div>
+        </button>
+        <button id="mini-toggle" title="${zone.isPlaying ? 'Pause' : 'Play'}" class="touch-target w-10 h-10 min-h-[40px] min-w-[40px] rounded-xl bg-sky-400 text-slate-950 shrink-0">
+          ${zone.isPlaying ? icons.get('pause', 'w-4 h-4') : icons.get('play', 'w-4 h-4 ml-0.5')}
+        </button>
+        <button id="mini-next" title="Next" class="touch-target w-10 h-10 min-h-[40px] min-w-[40px] rounded-xl bg-white/10 text-white shrink-0">
+          ${icons.get('next', 'w-4 h-4')}
+        </button>
+      </div>
+    `;
+
+    root.querySelector('#mini-open').onclick = () => switchTab('now-playing');
+    root.querySelector('#mini-toggle').onclick = async () => {
+      const res = await api.transport(zone.coordinatorUuid, 'toggle');
+      if (res.zones) state.zones = res.zones;
+      renderCurrentTab();
+    };
+    root.querySelector('#mini-next').onclick = async () => {
+      const res = await api.transport(zone.coordinatorUuid, 'next');
+      if (res.zones) state.zones = res.zones;
+      renderCurrentTab();
+    };
+  }
+
   function renderNowPlaying() {
     const zone = getSelectedZone();
 
@@ -302,8 +373,8 @@
 
       <!-- Main Player Card -->
       <section class="glass-card rounded-3xl p-5 sm:p-6 relative overflow-hidden">
-        <!-- Ambient glow -->
-        <div class="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-72 h-72 rounded-full bg-sky-500/20 blur-3xl"></div>
+        <!-- Dynamic ambient glow -->
+        <div class="pointer-events-none absolute -top-24 left-1/2 -translate-x-1/2 w-80 h-80 rounded-full ${getAmbientGlowClass(track)} blur-3xl transition-colors duration-700"></div>
 
         <!-- Album Art -->
         <div class="relative mx-auto w-full max-w-[300px] aspect-square rounded-2xl overflow-hidden shadow-2xl border border-white/10 bg-obsidian-900">
@@ -462,6 +533,19 @@
                 </div>`
               : ''
           }
+
+          <!-- Quick Move / Source Switcher -->
+          <div class="flex flex-wrap items-center gap-2 pt-2 border-t border-white/5">
+            <button id="btn-np-transfer" class="text-xs px-3 py-1.5 rounded-xl bg-white/6 hover:bg-white/12 text-slate-300 flex items-center gap-1.5 min-h-[36px]">
+              ${icons.get('transfer', 'w-3.5 h-3.5')} Move Music
+            </button>
+            <button id="btn-np-tv" class="text-xs px-3 py-1.5 rounded-xl bg-white/6 hover:bg-white/12 text-slate-300 flex items-center gap-1.5 min-h-[36px]">
+              ${icons.get('tv', 'w-3.5 h-3.5')} TV Audio
+            </button>
+            <button id="btn-np-linein" class="text-xs px-3 py-1.5 rounded-xl bg-white/6 hover:bg-white/12 text-slate-300 flex items-center gap-1.5 min-h-[36px]">
+              ${icons.get('radio', 'w-3.5 h-3.5')} Line-In
+            </button>
+          </div>
         </div>
       </section>
     `;
@@ -475,6 +559,7 @@
         <div class="flex items-center justify-between text-xs">
           <div class="flex items-center gap-2 min-w-0">
             <span class="font-medium text-slate-200 truncate">${esc(m.name)}</span>
+            ${m.bondedLabel ? `<span class="text-[10px] px-1.5 py-0.5 rounded bg-indigo-500/20 text-indigo-300 shrink-0">${esc(m.bondedLabel)}</span>` : ''}
             ${m.isCoordinator ? '<span class="text-[10px] px-1.5 py-0.5 rounded bg-sky-500/15 text-sky-300">Lead</span>' : ''}
             ${!isAdmin() && m.maxVolume < 100 ? `<span class="text-[10px] text-amber-300 flex items-center gap-0.5">${icons.get('lock')} ${m.maxVolume}%</span>` : ''}
           </div>
@@ -852,6 +937,7 @@
                 .join('')}
             </div>`
       }
+      ${window.SonosBrowse.renderAlarmsSection(state, getBrowseHelpers())}
     `;
   }
 
@@ -1162,11 +1248,14 @@
       const q = await api.getQueue(zone.coordinatorUuid);
       const items = q.items || [];
       const html = `
-        <div class="flex items-center justify-between">
+        <div class="flex items-center justify-between gap-2">
           <span class="text-xs text-slate-400">${items.length} track${items.length === 1 ? '' : 's'}</span>
           ${
             items.length > 0
-              ? `<button id="btn-clear-queue" class="text-xs font-semibold text-rose-300 hover:text-rose-200 px-3 py-1.5 rounded-xl bg-rose-500/15">Clear Queue</button>`
+              ? `<div class="flex items-center gap-1.5">
+                  <button id="btn-save-queue" class="text-xs font-semibold text-sky-300 hover:text-sky-200 px-3 py-1.5 rounded-xl bg-sky-500/15">Save Playlist</button>
+                  <button id="btn-clear-queue" class="text-xs font-semibold text-rose-300 hover:text-rose-200 px-3 py-1.5 rounded-xl bg-rose-500/15">Clear</button>
+                </div>`
               : ''
           }
         </div>
@@ -1200,6 +1289,19 @@
         }
       `;
       openModal(`Queue • ${zone.name}`, html, (root) => {
+        const saveBtn = root.querySelector('#btn-save-queue');
+        if (saveBtn) {
+          saveBtn.onclick = async () => {
+            const title = window.prompt('Save current queue as Sonos Playlist:');
+            if (!title || !title.trim()) return;
+            try {
+              await api.saveQueue(zone.coordinatorUuid, title.trim());
+              toast(`Saved playlist "${title.trim()}"`, 'success');
+            } catch (err) {
+              toast(err.message, 'error');
+            }
+          };
+        }
         const clearBtn = root.querySelector('#btn-clear-queue');
         if (clearBtn) {
           clearBtn.onclick = async () => {
@@ -1274,6 +1376,33 @@
                   <span data-treble-val="${esc(m.uuid)}" class="font-mono text-white">${m.treble > 0 ? `+${m.treble}` : m.treble}</span>
                 </div>
                 <input type="range" min="-10" max="10" value="${m.treble}" data-eq-treble="${esc(m.uuid)}" style="${sliderStyle(m.treble + 10, 20)}" class="sonos-slider" />
+
+                ${
+                  m.hasSub
+                    ? `<div class="pt-2 mt-2 border-t border-white/10 space-y-2">
+                        <div class="flex items-center justify-between text-xs">
+                          <label class="flex items-center gap-2 text-slate-200 cursor-pointer font-medium">
+                            <input type="checkbox" data-eq-sub-en="${esc(m.uuid)}" ${m.subEnabled !== false ? 'checked' : ''} class="w-4 h-4 accent-sky-400" />
+                            <span>Subwoofer Active</span>
+                          </label>
+                          <span data-sub-val="${esc(m.uuid)}" class="font-mono text-sky-300">${(m.subGain || 0) > 0 ? `+${m.subGain}` : (m.subGain || 0)}</span>
+                        </div>
+                        <input type="range" min="-15" max="15" value="${m.subGain || 0}" data-eq-sub-gain="${esc(m.uuid)}" style="${sliderStyle((m.subGain || 0) + 15, 30)}" class="sonos-slider" />
+                      </div>`
+                    : ''
+                }
+              </div>
+
+              <!-- Speaker Hardware Toggles -->
+              <div class="pt-2 border-t border-white/10 flex flex-wrap items-center justify-between gap-3 text-xs">
+                <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input type="checkbox" data-hw-led="${esc(m.uuid)}" ${m.ledEnabled !== false ? 'checked' : ''} class="w-4 h-4 accent-sky-400" />
+                  <span>Status LED</span>
+                </label>
+                <label class="flex items-center gap-2 text-slate-300 cursor-pointer">
+                  <input type="checkbox" data-hw-lock="${esc(m.uuid)}" ${m.touchLocked ? 'checked' : ''} class="w-4 h-4 accent-amber-400" />
+                  <span>Touch Lock (Kids/Guests)</span>
+                </label>
               </div>
             </div>
           `
@@ -1327,6 +1456,38 @@
         sl.onchange = async () => {
           const res = await api.setAudioSettings(sl.dataset.eqTreble, { treble: Number(sl.value) });
           if (res.zones) state.zones = res.zones;
+        };
+      });
+      root.querySelectorAll('[data-eq-sub-en]').forEach((cb) => {
+        cb.onchange = async () => {
+          const res = await api.setAudioSettings(cb.dataset.eqSubEn, { subEnabled: cb.checked });
+          if (res.zones) state.zones = res.zones;
+        };
+      });
+      root.querySelectorAll('[data-eq-sub-gain]').forEach((sl) => {
+        sl.oninput = () => {
+          const v = Number(sl.value);
+          sl.style.setProperty('--slider-pct', `${((v + 15) / 30) * 100}%`);
+          const lbl = root.querySelector(`[data-sub-val="${CSS.escape(sl.dataset.eqSubGain)}"]`);
+          if (lbl) lbl.textContent = v > 0 ? `+${v}` : String(v);
+        };
+        sl.onchange = async () => {
+          const res = await api.setAudioSettings(sl.dataset.eqSubGain, { subGain: Number(sl.value) });
+          if (res.zones) state.zones = res.zones;
+        };
+      });
+      root.querySelectorAll('[data-hw-led]').forEach((cb) => {
+        cb.onchange = async () => {
+          const res = await api.setAudioSettings(cb.dataset.hwLed, { ledEnabled: cb.checked });
+          if (res.zones) state.zones = res.zones;
+          toast(`Status LED ${cb.checked ? 'on' : 'off'}`, 'info');
+        };
+      });
+      root.querySelectorAll('[data-hw-lock]').forEach((cb) => {
+        cb.onchange = async () => {
+          const res = await api.setAudioSettings(cb.dataset.hwLock, { touchLocked: cb.checked });
+          if (res.zones) state.zones = res.zones;
+          toast(`Touch controls ${cb.checked ? 'locked' : 'unlocked'}`, 'info');
         };
       });
     });
@@ -1850,6 +2011,37 @@
     const sleepBadge = container.querySelector('#btn-sleep-badge');
     if (sleepBadge) sleepBadge.onclick = () => openSleepTimerModal(zone);
 
+    const transferBtn = container.querySelector('#btn-np-transfer');
+    if (transferBtn) {
+      transferBtn.onclick = () => window.SonosBrowse.openTransferModal(zone, state, getBrowseHelpers());
+    }
+    const tvBtn = container.querySelector('#btn-np-tv');
+    if (tvBtn) {
+      tvBtn.onclick = async () => {
+        try {
+          const res = await api.switchSource(zone.coordinatorUuid, 'tv');
+          if (res.zones) state.zones = res.zones;
+          renderCurrentTab();
+          toast('Switched to TV Audio', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+    }
+    const lineInBtn = container.querySelector('#btn-np-linein');
+    if (lineInBtn) {
+      lineInBtn.onclick = async () => {
+        try {
+          const res = await api.switchSource(zone.coordinatorUuid, 'line_in');
+          if (res.zones) state.zones = res.zones;
+          renderCurrentTab();
+          toast('Switched to Line-In', 'success');
+        } catch (err) {
+          toast(err.message, 'error');
+        }
+      };
+    }
+
     bindRoomVolumeRows(container);
   }
 
@@ -2147,6 +2339,8 @@
         toast('Schedule deleted', 'info');
       };
     });
+
+    window.SonosBrowse.bindAlarmsEvents(container, state, getBrowseHelpers());
   }
 
   function bindSettingsEvents(container) {
@@ -2288,6 +2482,22 @@
     }
   }
 
+  function getBrowseHelpers() {
+    return {
+      esc,
+      formatTime,
+      toast,
+      isAdmin,
+      getSelectedZone,
+      allRoomsList,
+      openModal,
+      closeModal,
+      openCustomStreamModal,
+      renderCurrentTab,
+      switchTab,
+    };
+  }
+
   // ---- Navigation & Rendering ----
   function renderCurrentTab() {
     if (!state.user) return;
@@ -2301,8 +2511,8 @@
       main.innerHTML = renderRooms();
       bindRoomsEvents(main);
     } else if (state.activeTab === 'favorites') {
-      main.innerHTML = renderFavorites();
-      bindFavoritesEvents(main);
+      main.innerHTML = window.SonosBrowse.renderBrowse(state, getBrowseHelpers());
+      window.SonosBrowse.bindBrowseEvents(main, state, getBrowseHelpers());
     } else if (state.activeTab === 'schedules') {
       main.innerHTML = renderSchedules();
       bindSchedulesEvents(main);
@@ -2311,6 +2521,7 @@
       bindSettingsEvents(main);
     }
 
+    renderMiniPlayer();
     updateMediaSession();
   }
 
@@ -2328,28 +2539,32 @@
     // Refresh tab-specific data lazily
     try {
       if (tab === 'favorites') {
-        const [fRes, pRes, rRes] = await Promise.all([
+        const [fRes, pRes, rRes, bRes] = await Promise.all([
           api.getFavorites(),
           api.getPlaylists(),
           api.getRecentlyPlayed(),
+          api.getBookmarks(),
         ]);
         state.favorites = fRes.favorites || [];
         state.playlists = pRes.playlists || [];
         state.recentlyPlayed = rRes.items || [];
+        state.bookmarks = bRes.bookmarks || [];
         if (state.activeTab === 'favorites') renderCurrentTab();
       } else if (tab === 'rooms') {
         const scRes = await api.getScenes();
         state.scenes = scRes.scenes || [];
         if (state.activeTab === 'rooms') renderCurrentTab();
       } else if (tab === 'schedules') {
-        const [sRes, fRes, pRes] = await Promise.all([
+        const [sRes, fRes, pRes, aRes] = await Promise.all([
           api.getSchedules(),
           api.getFavorites(),
           api.getPlaylists(),
+          api.getAlarms(),
         ]);
         state.schedules = sRes.schedules || [];
         state.favorites = fRes.favorites || [];
         state.playlists = pRes.playlists || [];
+        state.alarms = aRes.alarms || [];
         if (state.activeTab === 'schedules') renderCurrentTab();
       } else if (tab === 'settings' && isAdmin()) {
         const [setRes, uRes, aRes] = await Promise.all([
@@ -2426,6 +2641,8 @@
           if (!state.draggingSlider && !state.modalOpen) {
             if (state.activeTab === 'now-playing' || state.activeTab === 'rooms') {
               renderCurrentTab();
+            } else {
+              renderMiniPlayer();
             }
           }
         }
@@ -2492,6 +2709,11 @@
       btn.querySelector('.nav-icon').innerHTML = icons.get(iconName);
       btn.onclick = () => switchTab(btn.dataset.tab);
     });
+
+    document.getElementById('icon-header-intercom').innerHTML = icons.get('megaphone', 'w-4 h-4');
+    document.getElementById('btn-header-intercom').onclick = () => {
+      window.SonosBrowse.openIntercomModal(state, getBrowseHelpers());
+    };
 
     document.getElementById('icon-header-pause').innerHTML = icons.get('pause', 'w-4 h-4');
     document.getElementById('btn-header-pause-all').onclick = async () => {

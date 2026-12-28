@@ -28,6 +28,7 @@ function inferSourceName(uri = '', metadata = {}) {
   if (u.includes('amazon') || u.includes('sid=201')) return 'Amazon Music';
   if (u.includes('tidal') || u.includes('sid=174')) return 'TIDAL';
   if (u.includes('youtube') || u.includes('sid=284')) return 'YouTube Music';
+  if (u.includes('/api/stream/')) return 'YouTube / Stream';
   if (u.startsWith('http://') || u.startsWith('https://') || u.startsWith('x-rincon-mp3radio:')) {
     return 'Radio Stream';
   }
@@ -58,6 +59,102 @@ function buildSonosPlayMode(shuffle, repeat) {
   return 'NORMAL';
 }
 
+/**
+ * Pure helper to classify visible room speakers vs bonded invisible satellites
+ * (right stereo pair speaker, Sub / Sub Mini, home-theater surrounds) from
+ * parsed ZoneGroupTopology groups.
+ */
+function analyzeZoneGroups(groups = []) {
+  const invisibleUuids = new Set();
+  const bondedMeta = new Map(); // primaryUuid -> { isStereoPair, hasSub, hasSurrounds, bondedCount, label }
+  const coordinatorByUuid = new Map(); // uuid -> coordinatorUuid
+
+  for (const g of groups) {
+    const coordUuid = g.coordinator && g.coordinator.uuid;
+    const members = Array.isArray(g.members) ? g.members : [];
+
+    for (const m of members) {
+      if (coordUuid) {
+        coordinatorByUuid.set(m.uuid, coordUuid);
+      }
+
+      if (m.Invisible) {
+        invisibleUuids.add(m.uuid);
+      }
+
+      // Inspect satellites attached to this member (e.g. Sub Mini, surrounds, right stereo pair)
+      const satellites = Array.isArray(m.Satellites) ? m.Satellites : [];
+      const chanMap = m.ChannelMapSet || {};
+      const chanKeys = Object.keys(chanMap);
+
+      let isStereoPair = false;
+      let hasSub = false;
+      let hasSurrounds = false;
+
+      if (chanKeys.some((k) => k.includes('SW'))) hasSub = true;
+      if (chanKeys.some((k) => k.includes('LR') || k.includes('RR'))) hasSurrounds = true;
+      if (chanKeys.some((k) => k === 'LF,LF') && chanKeys.some((k) => k === 'RF,RF')) {
+        isStereoPair = true;
+      }
+
+      for (const sat of satellites) {
+        invisibleUuids.add(sat.uuid);
+      }
+
+      // Also mark any non-primary UUID listed inside ChannelMapSet as invisible
+      for (const mappedUuid of Object.values(chanMap)) {
+        if (mappedUuid && mappedUuid !== m.uuid) {
+          invisibleUuids.add(mappedUuid);
+        }
+      }
+
+      if (!m.Invisible) {
+        const parts = [];
+        if (isStereoPair) parts.push('Stereo Pair');
+        if (hasSub) parts.push('Sub');
+        if (hasSurrounds) parts.push('Surrounds');
+        bondedMeta.set(m.uuid, {
+          isStereoPair,
+          hasSub,
+          hasSurrounds,
+          bondedCount: satellites.length,
+          label: parts.join(' + '),
+        });
+      }
+    }
+
+    // Secondary safeguard: if multiple members in the same group share the exact same
+    // ZoneName and one is invisible, ensure only the visible/coordinator one survives.
+    const visibleByName = new Map();
+    for (const m of members) {
+      if (!invisibleUuids.has(m.uuid)) {
+        if (visibleByName.has(m.name)) {
+          // Prefer the coordinator or member with satellites/ChannelMapSet
+          const prev = visibleByName.get(m.name);
+          const prevScore =
+            (prev.uuid === coordUuid ? 4 : 0) +
+            (prev.ChannelMapSet ? 2 : 0) +
+            (prev.Satellites ? prev.Satellites.length : 0);
+          const curScore =
+            (m.uuid === coordUuid ? 4 : 0) +
+            (m.ChannelMapSet ? 2 : 0) +
+            (m.Satellites ? m.Satellites.length : 0);
+          if (curScore > prevScore) {
+            invisibleUuids.add(prev.uuid);
+            visibleByName.set(m.name, m);
+          } else {
+            invisibleUuids.add(m.uuid);
+          }
+        } else {
+          visibleByName.set(m.name, m);
+        }
+      }
+    }
+  }
+
+  return { invisibleUuids, bondedMeta, coordinatorByUuid };
+}
+
 class RealSonosProvider extends EventEmitter {
   constructor({ getManualIps, discoveryTimeoutMs = 8000 }) {
     super();
@@ -65,6 +162,9 @@ class RealSonosProvider extends EventEmitter {
     this.discoveryTimeoutMs = discoveryTimeoutMs;
     this.manager = null;
     this.deviceCache = new Map(); // uuid -> enriched metadata cache
+    this.invisibleUuids = new Set();
+    this.bondedMeta = new Map();
+    this.coordinatorByUuid = new Map();
     this.syncInterval = null;
     this.emitTimer = null;
     this.isScanning = false;
@@ -82,8 +182,8 @@ class RealSonosProvider extends EventEmitter {
     await this.rescan();
     if (!this.syncInterval) {
       this.syncInterval = setInterval(() => {
-        this.refreshAllDeviceStates().catch(() => {});
-      }, 15000);
+        this.syncTopologyAndStates().catch(() => {});
+      }, 12000);
       if (this.syncInterval.unref) this.syncInterval.unref();
     }
     return this.getZones();
@@ -108,6 +208,29 @@ class RealSonosProvider extends EventEmitter {
     }
   }
 
+  async syncTopology() {
+    if (!this.manager) return;
+    try {
+      const groups = await this.manager.LoadAllGroups();
+      if (Array.isArray(groups) && groups.length > 0) {
+        const analysis = analyzeZoneGroups(groups);
+        this.invisibleUuids = analysis.invisibleUuids;
+        this.bondedMeta = analysis.bondedMeta;
+        this.coordinatorByUuid = analysis.coordinatorByUuid;
+        // Propagate fresh group coordinators into SonosManager's internal device graph
+        this.manager.handleZoneEventData({ ZoneGroupState: groups });
+      }
+    } catch (err) {
+      console.warn(`[Sonos] Topology sync warning: ${err.message}`);
+    }
+  }
+
+  async syncTopologyAndStates() {
+    await this.syncTopology();
+    await this.refreshAllDeviceStates();
+    this.scheduleEmit('state.updated');
+  }
+
   async rescan() {
     if (this.isScanning) return this.getZones();
     this.isScanning = true;
@@ -127,7 +250,6 @@ class RealSonosProvider extends EventEmitter {
       const manualIps =
         typeof this.getManualIps === 'function' ? this.getManualIps() : [];
 
-      // Try manual speaker IPs first when configured (great for VLANs without SSDP multicast)
       for (const ip of manualIps) {
         try {
           await manager.InitializeFromDevice(ip);
@@ -138,7 +260,6 @@ class RealSonosProvider extends EventEmitter {
         }
       }
 
-      // Fallback to SSDP multicast discovery
       if (!initialized) {
         try {
           const timeoutSec = Math.max(3, Math.round(this.discoveryTimeoutMs / 1000));
@@ -151,9 +272,13 @@ class RealSonosProvider extends EventEmitter {
 
       this.manager = initialized ? manager : null;
       this.deviceCache.clear();
+      this.invisibleUuids.clear();
+      this.bondedMeta.clear();
+      this.coordinatorByUuid.clear();
 
       if (this.manager) {
-        for (const device of this.manager.Devices) {
+        await this.syncTopology();
+        for (const device of this.getVisibleDevices()) {
           this.attachDeviceEvents(device);
         }
         await this.refreshAllDeviceStates();
@@ -167,10 +292,14 @@ class RealSonosProvider extends EventEmitter {
   }
 
   attachDeviceEvents(device) {
-    device.Events.on(SonosEvents.Volume, () => {
+    device.Events.on(SonosEvents.Volume, (vol) => {
+      const cache = this.ensureCache(device);
+      if (Number.isFinite(Number(vol))) cache.volume = Number(vol);
       this.scheduleEmit('state.updated');
     });
-    device.Events.on(SonosEvents.Mute, () => {
+    device.Events.on(SonosEvents.Mute, (muted) => {
+      const cache = this.ensureCache(device);
+      cache.muted = Boolean(muted);
       this.scheduleEmit('state.updated');
     });
     device.Events.on(SonosEvents.CurrentTransportState, () => {
@@ -184,10 +313,10 @@ class RealSonosProvider extends EventEmitter {
       this.scheduleEmit('state.updated');
     });
     device.Events.on(SonosEvents.GroupName, () => {
-      this.scheduleEmit('topology.updated');
+      this.syncTopology().then(() => this.scheduleEmit('topology.updated')).catch(() => {});
     });
     device.Events.on(SonosEvents.Coordinator, () => {
-      this.scheduleEmit('topology.updated');
+      this.syncTopology().then(() => this.scheduleEmit('topology.updated')).catch(() => {});
     });
     device.Events.on(SonosEvents.SubscriptionError, (err) => {
       console.warn(`[Sonos] Event subscription error on ${device.Name}: ${err?.message || err}`);
@@ -200,11 +329,17 @@ class RealSonosProvider extends EventEmitter {
       entry = {
         model: 'Sonos Speaker',
         isSoundbar: false,
+        volume: Number.isFinite(Number(device.Volume)) ? Number(device.Volume) : 0,
+        muted: Boolean(device.Muted),
         nightMode: null,
         speechEnhancement: null,
         bass: 0,
         treble: 0,
         loudness: true,
+        ledEnabled: true,
+        touchLocked: false,
+        subEnabled: null,
+        subGain: null,
         crossfade: false,
         sleepTimerSeconds: 0,
         positionSeconds: 0,
@@ -236,9 +371,13 @@ class RealSonosProvider extends EventEmitter {
 
   async refreshAllDeviceStates() {
     if (!this.manager) return;
+    const devices = this.getVisibleDevices();
+
     await Promise.allSettled(
-      this.manager.Devices.map(async (device) => {
+      devices.map(async (device) => {
         const cache = this.ensureCache(device);
+        const bonded = this.bondedMeta.get(device.Uuid);
+
         try {
           const desc = await device.GetDeviceDescription();
           if (desc && desc.modelName) {
@@ -248,23 +387,59 @@ class RealSonosProvider extends EventEmitter {
           // ignore
         }
 
-        try {
-          const [bassRes, trebleRes, loudnessRes] = await Promise.allSettled([
-            device.RenderingControlService.GetBass({ InstanceID: 0 }),
-            device.RenderingControlService.GetTreble({ InstanceID: 0 }),
-            device.RenderingControlService.GetLoudness({ InstanceID: 0, Channel: 'Master' }),
+        // Always fetch authoritative volume, mute, EQ, and hardware state
+        const [
+          volRes,
+          muteRes,
+          bassRes,
+          trebleRes,
+          loudnessRes,
+          ledRes,
+          btnRes,
+        ] = await Promise.allSettled([
+          device.RenderingControlService.GetVolume({ InstanceID: 0, Channel: 'Master' }),
+          device.RenderingControlService.GetMute({ InstanceID: 0, Channel: 'Master' }),
+          device.RenderingControlService.GetBass({ InstanceID: 0 }),
+          device.RenderingControlService.GetTreble({ InstanceID: 0 }),
+          device.RenderingControlService.GetLoudness({ InstanceID: 0, Channel: 'Master' }),
+          device.DevicePropertiesService.GetLEDState(),
+          device.DevicePropertiesService.GetButtonLockState(),
+        ]);
+
+        if (volRes.status === 'fulfilled' && volRes.value) {
+          cache.volume = Number(volRes.value.CurrentVolume) || 0;
+        }
+        if (muteRes.status === 'fulfilled' && muteRes.value) {
+          cache.muted = Boolean(muteRes.value.CurrentMute);
+        }
+        if (bassRes.status === 'fulfilled' && bassRes.value) {
+          cache.bass = Number(bassRes.value.CurrentBass) || 0;
+        }
+        if (trebleRes.status === 'fulfilled' && trebleRes.value) {
+          cache.treble = Number(trebleRes.value.CurrentTreble) || 0;
+        }
+        if (loudnessRes.status === 'fulfilled' && loudnessRes.value) {
+          cache.loudness = Boolean(loudnessRes.value.CurrentLoudness);
+        }
+        if (ledRes.status === 'fulfilled' && ledRes.value) {
+          cache.ledEnabled = String(ledRes.value.CurrentLEDState).toLowerCase() === 'on';
+        }
+        if (btnRes.status === 'fulfilled' && btnRes.value) {
+          cache.touchLocked = String(btnRes.value.CurrentButtonLockState).toLowerCase() === 'on';
+        }
+
+        // Subwoofer EQ (for rooms with a bonded Sub / Sub Mini)
+        if (bonded && bonded.hasSub) {
+          const [subEnRes, subGainRes] = await Promise.allSettled([
+            device.RenderingControlService.GetEQ({ InstanceID: 0, EQType: 'SubEnable' }),
+            device.RenderingControlService.GetEQ({ InstanceID: 0, EQType: 'SubGain' }),
           ]);
-          if (bassRes.status === 'fulfilled' && bassRes.value) {
-            cache.bass = Number(bassRes.value.CurrentBass) || 0;
+          if (subEnRes.status === 'fulfilled' && subEnRes.value) {
+            cache.subEnabled = Boolean(Number(subEnRes.value.CurrentValue));
           }
-          if (trebleRes.status === 'fulfilled' && trebleRes.value) {
-            cache.treble = Number(trebleRes.value.CurrentTreble) || 0;
+          if (subGainRes.status === 'fulfilled' && subGainRes.value) {
+            cache.subGain = Number(subGainRes.value.CurrentValue) || 0;
           }
-          if (loudnessRes.status === 'fulfilled' && loudnessRes.value) {
-            cache.loudness = Boolean(loudnessRes.value.CurrentLoudness);
-          }
-        } catch {
-          // ignore
         }
 
         // Probe soundbar-only features safely
@@ -282,7 +457,8 @@ class RealSonosProvider extends EventEmitter {
           cache.isSoundbar = false;
         }
 
-        if (device.IsCoordinator) {
+        const coordUuid = this.getCoordinatorUuidForDevice(device);
+        if (coordUuid === device.Uuid) {
           await this.refreshDevicePosition(device);
           try {
             const [cf, sleep] = await Promise.allSettled([
@@ -305,46 +481,59 @@ class RealSonosProvider extends EventEmitter {
     );
   }
 
-  getDevices() {
-    return this.manager ? this.manager.Devices : [];
+  getAllRawDevices() {
+    if (!this.manager) return [];
+    try {
+      return this.manager.Devices || [];
+    } catch {
+      return [];
+    }
+  }
+
+  getVisibleDevices() {
+    return this.getAllRawDevices().filter((d) => !this.invisibleUuids.has(d.Uuid));
   }
 
   getDevice(uuid) {
-    const dev = this.getDevices().find((d) => d.Uuid === uuid);
+    const dev =
+      this.getVisibleDevices().find((d) => d.Uuid === uuid) ||
+      this.getAllRawDevices().find((d) => d.Uuid === uuid);
     if (!dev) throw new Error(`Sonos speaker not found: ${uuid}`);
     return dev;
   }
 
+  getCoordinatorUuidForDevice(dev) {
+    const mapped = this.coordinatorByUuid.get(dev.Uuid);
+    if (mapped && !this.invisibleUuids.has(mapped)) return mapped;
+    return dev.Coordinator ? dev.Coordinator.Uuid : dev.Uuid;
+  }
+
   getCoordinator(uuid) {
     const dev = this.getDevice(uuid);
-    return dev.Coordinator || dev;
+    const coordUuid = this.getCoordinatorUuidForDevice(dev);
+    return this.getVisibleDevices().find((d) => d.Uuid === coordUuid) || dev.Coordinator || dev;
   }
 
   getSpeakerIp(speakerId) {
-    const dev = this.getDevices().find((d) => d.Uuid === speakerId);
+    const dev = this.getAllRawDevices().find((d) => d.Uuid === speakerId);
     return dev ? dev.Host : null;
   }
 
   getSpeakerCount() {
-    return this.getDevices().length;
-  }
-
-  getGroupMembers(coordinatorUuid) {
-    return this.getDevices().filter(
-      (d) => (d.Coordinator ? d.Coordinator.Uuid : d.Uuid) === coordinatorUuid
-    );
+    return this.getVisibleDevices().length;
   }
 
   getZones() {
-    const devices = this.getDevices();
+    const devices = this.getVisibleDevices();
     const groups = new Map();
 
     for (const dev of devices) {
-      const coord = dev.Coordinator || dev;
-      if (!groups.has(coord.Uuid)) {
-        groups.set(coord.Uuid, { coordinator: coord, members: [] });
+      const coordUuid = this.getCoordinatorUuidForDevice(dev);
+      const coordDev = devices.find((d) => d.Uuid === coordUuid) || dev;
+      if (!groups.has(coordDev.Uuid)) {
+        groups.set(coordDev.Uuid, { coordinator: coordDev, members: [] });
       }
-      groups.get(coord.Uuid).members.push(dev);
+      groups.get(coordDev.Uuid).members.push(dev);
     }
 
     const zones = [];
@@ -354,11 +543,47 @@ class RealSonosProvider extends EventEmitter {
       const isPlaying = transportState === 'PLAYING';
       const pm = parsePlayMode(coordinator.CurrentPlayMode);
 
+      const memberSnapshots = members.map((m) => {
+        const mc = this.ensureCache(m);
+        const bonded = this.bondedMeta.get(m.Uuid) || {
+          isStereoPair: false,
+          hasSub: false,
+          hasSurrounds: false,
+          bondedCount: 0,
+          label: '',
+        };
+        const vol = Number.isFinite(mc.volume)
+          ? mc.volume
+          : Number(m.Volume) || 0;
+        return {
+          uuid: m.Uuid,
+          name: m.Name,
+          ip: m.Host,
+          model: mc.model,
+          bondedLabel: bonded.label,
+          hasSub: bonded.hasSub,
+          isStereoPair: bonded.isStereoPair,
+          isCoordinator: m.Uuid === coordinator.Uuid,
+          volume: vol,
+          muted: Boolean(mc.muted),
+          isSoundbar: Boolean(mc.isSoundbar),
+          nightMode: mc.nightMode,
+          speechEnhancement: mc.speechEnhancement,
+          bass: mc.bass,
+          treble: mc.treble,
+          loudness: mc.loudness,
+          ledEnabled: mc.ledEnabled,
+          touchLocked: mc.touchLocked,
+          subEnabled: mc.subEnabled,
+          subGain: mc.subGain,
+        };
+      });
+
       const groupVolume = Math.round(
-        members.reduce((sum, m) => sum + (Number(m.Volume) || 0), 0) /
-          Math.max(1, members.length)
+        memberSnapshots.reduce((sum, m) => sum + m.volume, 0) /
+          Math.max(1, memberSnapshots.length)
       );
-      const groupMuted = members.every((m) => Boolean(m.Muted));
+      const groupMuted = memberSnapshots.every((m) => m.muted);
 
       const meta = cache.trackMeta || {};
       const elapsedDelta =
@@ -377,8 +602,8 @@ class RealSonosProvider extends EventEmitter {
         id: coordinator.Uuid,
         coordinatorUuid: coordinator.Uuid,
         name:
-          members.length > 1
-            ? `${coordinator.Name} + ${members.length - 1}`
+          memberSnapshots.length > 1
+            ? `${coordinator.Name} + ${memberSnapshots.length - 1}`
             : coordinator.Name,
         coordinatorName: coordinator.Name,
         transportState,
@@ -402,24 +627,7 @@ class RealSonosProvider extends EventEmitter {
               albumArtUrl: rewriteAlbumArtUrl(rawArt, coordinator.Uuid),
             }
           : null,
-        members: members.map((m) => {
-          const mc = this.ensureCache(m);
-          return {
-            uuid: m.Uuid,
-            name: m.Name,
-            ip: m.Host,
-            model: mc.model,
-            isCoordinator: m.Uuid === coordinator.Uuid,
-            volume: Number(m.Volume) || 0,
-            muted: Boolean(m.Muted),
-            isSoundbar: Boolean(mc.isSoundbar),
-            nightMode: mc.nightMode,
-            speechEnhancement: mc.speechEnhancement,
-            bass: mc.bass,
-            treble: mc.treble,
-            loudness: mc.loudness,
-          };
-        }),
+        members: memberSnapshots,
       });
     }
 
@@ -491,7 +699,11 @@ class RealSonosProvider extends EventEmitter {
 
   async setRoomVolume(uuid, volume) {
     const dev = this.getDevice(uuid);
-    await dev.SetVolume(Math.max(0, Math.min(100, Math.round(volume))));
+    const clamped = Math.max(0, Math.min(100, Math.round(volume)));
+    await dev.SetVolume(clamped);
+    const cache = this.ensureCache(dev);
+    cache.volume = clamped;
+    if (clamped > 0 && cache.muted) cache.muted = false;
     this.scheduleEmit('state.updated');
   }
 
@@ -502,6 +714,7 @@ class RealSonosProvider extends EventEmitter {
       Channel: 'Master',
       DesiredMute: Boolean(muted),
     });
+    this.ensureCache(dev).muted = Boolean(muted);
     this.scheduleEmit('state.updated');
   }
 
@@ -511,11 +724,16 @@ class RealSonosProvider extends EventEmitter {
       InstanceID: 0,
       DesiredMute: Boolean(muted),
     });
+    for (const d of this.getVisibleDevices()) {
+      if (this.getCoordinatorUuidForDevice(d) === coord.Uuid) {
+        this.ensureCache(d).muted = Boolean(muted);
+      }
+    }
     this.scheduleEmit('state.updated');
   }
 
   async groupSpeakers({ coordinatorUuid, memberUuids, action }) {
-    const devices = this.getDevices();
+    const devices = this.getVisibleDevices();
     if (devices.length === 0) return;
 
     if (action === 'group_all') {
@@ -527,7 +745,8 @@ class RealSonosProvider extends EventEmitter {
           await dev.JoinGroup(coord.Name);
         }
       }
-      this.scheduleEmit('topology.updated');
+      await this.syncTopology();
+      this.emit('topology.updated');
       return;
     }
 
@@ -537,7 +756,8 @@ class RealSonosProvider extends EventEmitter {
           InstanceID: 0,
         });
       }
-      this.scheduleEmit('topology.updated');
+      await this.syncTopology();
+      this.emit('topology.updated');
       return;
     }
 
@@ -547,7 +767,7 @@ class RealSonosProvider extends EventEmitter {
 
     for (const dev of devices) {
       if (dev.Uuid === coord.Uuid) continue;
-      const inThisGroup = dev.Coordinator && dev.Coordinator.Uuid === coord.Uuid;
+      const inThisGroup = this.getCoordinatorUuidForDevice(dev) === coord.Uuid;
       if (desired.has(dev.Uuid) && !inThisGroup) {
         await dev.JoinGroup(coord.Name);
       } else if (!desired.has(dev.Uuid) && inThisGroup) {
@@ -556,7 +776,39 @@ class RealSonosProvider extends EventEmitter {
         });
       }
     }
-    this.scheduleEmit('topology.updated');
+    // Immediately pull fresh ZoneGroupState so master volume & UI see every newly grouped room
+    await this.syncTopology();
+    this.emit('topology.updated');
+  }
+
+  async transferPlayback(sourceUuid, targetUuid) {
+    const sourceCoord = this.getCoordinator(sourceUuid);
+    const target = this.getDevice(targetUuid);
+    if (sourceCoord.Uuid === target.Uuid) return;
+
+    // Join target into source group, then delegate coordination to target & ungroup source
+    await target.JoinGroup(sourceCoord.Name);
+    await sourceCoord.AVTransportService.DelegateGroupCoordinationTo({
+      InstanceID: 0,
+      NewCoordinator: target.Uuid,
+      RejoinGroup: false,
+    });
+    await this.syncTopology();
+    this.emit('topology.updated');
+  }
+
+  async switchSource(uuid, source) {
+    const dev = this.getDevice(uuid);
+    if (source === 'tv') {
+      await dev.SwitchToTV();
+    } else if (source === 'line_in') {
+      await dev.SwitchToLineIn();
+    } else {
+      throw new Error(`Unsupported source: ${source}`);
+    }
+    await this.syncTopology();
+    await this.refreshDevicePosition(dev);
+    this.scheduleEmit('state.updated');
   }
 
   async getQueue(uuid) {
@@ -575,6 +827,30 @@ class RealSonosProvider extends EventEmitter {
         isCurrent: false,
       })),
     };
+  }
+
+  async addToQueue(uuid, { uri, metadata = '', playNext = false }) {
+    const coord = this.getCoordinator(uuid);
+    if (!uri) throw new Error('URI is required');
+    await coord.AVTransportService.AddURIToQueue({
+      InstanceID: 0,
+      EnqueuedURI: uri,
+      EnqueuedURIMetaData: metadata || '',
+      DesiredFirstTrackNumberEnqueued: 0,
+      EnqueueAsNext: Boolean(playNext),
+    });
+    this.scheduleEmit('state.updated');
+  }
+
+  async saveQueueAsPlaylist(uuid, title) {
+    const coord = this.getCoordinator(uuid);
+    const clean = String(title || '').trim();
+    if (!clean) throw new Error('Playlist title is required');
+    await coord.AVTransportService.SaveQueue({
+      InstanceID: 0,
+      Title: clean,
+      ObjectID: '',
+    });
   }
 
   async playQueueIndex(uuid, indexOneBased) {
@@ -602,24 +878,45 @@ class RealSonosProvider extends EventEmitter {
   }
 
   async getFavorites() {
-    const devices = this.getDevices();
+    const devices = this.getVisibleDevices();
     if (devices.length === 0) return [];
     const dev = devices[0];
-    const res = await dev.GetFavorites();
-    const items = Array.isArray(res && res.Result) ? res.Result : [];
-    return items.map((item, idx) => ({
-      id: item.ItemId || `fav-${idx}`,
-      title: item.Title || 'Favorite',
-      description: item.Artist || item.Album || '',
-      source: inferSourceName(item.TrackUri, item),
-      uri: item.TrackUri || '',
-      metadata: item.UpnpClass ? '' : '',
-      albumArtUrl: rewriteAlbumArtUrl(item.AlbumArtUri, dev.Uuid),
-    }));
+    const [favRes, radioRes] = await Promise.allSettled([
+      dev.GetFavorites(),
+      dev.GetFavoriteRadioStations(),
+    ]);
+
+    const items = [];
+    const seen = new Set();
+
+    const appendList = (list, defaultSource) => {
+      for (const item of list) {
+        const uri = item.TrackUri || '';
+        if (!uri || seen.has(uri)) continue;
+        seen.add(uri);
+        items.push({
+          id: item.ItemId || `fav-${items.length}`,
+          title: item.Title || 'Favorite',
+          description: item.Artist || item.Album || defaultSource,
+          source: inferSourceName(uri, item) || defaultSource,
+          uri,
+          metadata: '',
+          albumArtUrl: rewriteAlbumArtUrl(item.AlbumArtUri, dev.Uuid),
+        });
+      }
+    };
+
+    if (favRes.status === 'fulfilled' && Array.isArray(favRes.value?.Result)) {
+      appendList(favRes.value.Result, 'Sonos Favorite');
+    }
+    if (radioRes.status === 'fulfilled' && Array.isArray(radioRes.value?.Result)) {
+      appendList(radioRes.value.Result, 'Radio Station');
+    }
+    return items;
   }
 
   async getPlaylists() {
-    const devices = this.getDevices();
+    const devices = this.getVisibleDevices();
     if (devices.length === 0) return [];
     const dev = devices[0];
     const res = await dev.ContentDirectoryService.BrowseParsedWithDefaults('SQ:');
@@ -631,6 +928,24 @@ class RealSonosProvider extends EventEmitter {
       source: 'Sonos Playlist',
       uri: item.TrackUri || '',
       metadata: '',
+      albumArtUrl: rewriteAlbumArtUrl(item.AlbumArtUri, dev.Uuid),
+    }));
+  }
+
+  async browseLibrary(objectId = 'A:ARTIST') {
+    const devices = this.getVisibleDevices();
+    if (devices.length === 0) return [];
+    const dev = devices[0];
+    const safeId = String(objectId || 'A:ARTIST').trim();
+    const res = await dev.ContentDirectoryService.BrowseParsedWithDefaults(safeId);
+    const items = Array.isArray(res && res.Result) ? res.Result : [];
+    return items.map((item, idx) => ({
+      id: item.ItemId || `lib-${idx}`,
+      title: item.Title || 'Untitled',
+      artist: item.Artist || '',
+      album: item.Album || '',
+      isContainer: !item.TrackUri || String(item.UpnpClass || '').includes('container'),
+      uri: item.TrackUri || '',
       albumArtUrl: rewriteAlbumArtUrl(item.AlbumArtUri, dev.Uuid),
     }));
   }
@@ -681,6 +996,35 @@ class RealSonosProvider extends EventEmitter {
       });
       cache.loudness = settings.loudness;
     }
+    if (typeof settings.ledEnabled === 'boolean') {
+      await dev.DevicePropertiesService.SetLEDState({
+        DesiredLEDState: settings.ledEnabled ? 'On' : 'Off',
+      });
+      cache.ledEnabled = settings.ledEnabled;
+    }
+    if (typeof settings.touchLocked === 'boolean') {
+      await dev.DevicePropertiesService.SetButtonLockState({
+        DesiredButtonLockState: settings.touchLocked ? 'On' : 'Off',
+      });
+      cache.touchLocked = settings.touchLocked;
+    }
+    if (typeof settings.subEnabled === 'boolean') {
+      await dev.RenderingControlService.SetEQ({
+        InstanceID: 0,
+        EQType: 'SubEnable',
+        DesiredValue: settings.subEnabled ? 1 : 0,
+      });
+      cache.subEnabled = settings.subEnabled;
+    }
+    if (settings.subGain !== undefined) {
+      const val = Math.max(-15, Math.min(15, Math.round(Number(settings.subGain))));
+      await dev.RenderingControlService.SetEQ({
+        InstanceID: 0,
+        EQType: 'SubGain',
+        DesiredValue: val,
+      });
+      cache.subGain = val;
+    }
     this.scheduleEmit('state.updated');
   }
 
@@ -696,10 +1040,49 @@ class RealSonosProvider extends EventEmitter {
     this.scheduleEmit('state.updated');
   }
 
+  async listAlarms() {
+    const devices = this.getVisibleDevices();
+    if (devices.length === 0) return [];
+    const alarms = await devices[0].AlarmList();
+    return (Array.isArray(alarms) ? alarms : []).map((a) => ({
+      id: a.ID,
+      startTime: a.StartLocalTime,
+      recurrence: a.Recurrence,
+      enabled: Boolean(a.Enabled),
+      roomUuid: a.RoomUUID,
+      volume: Number(a.Volume) || 0,
+      duration: a.Duration,
+      programTitle: a.ProgramMetaData?.Title || a.ProgramURI || 'Chime',
+    }));
+  }
+
+  async patchAlarm(id, { enabled }) {
+    const devices = this.getVisibleDevices();
+    if (devices.length === 0) throw new Error('No Sonos speakers available');
+    await devices[0].AlarmPatch({ ID: Number(id), Enabled: Boolean(enabled) });
+  }
+
+  async playAnnouncement({ targetUuid = 'all', streamUrl, volume }) {
+    const opts = {
+      trackUri: streamUrl,
+      onlyWhenPlaying: false,
+      timeout: 15,
+      ...(volume !== undefined && volume !== null ? { volume: Number(volume) } : {}),
+    };
+
+    if (targetUuid === 'all') {
+      await this.manager.PlayNotification(opts);
+    } else {
+      const coord = this.getCoordinator(targetUuid);
+      await coord.PlayNotification(opts);
+    }
+    this.scheduleEmit('state.updated');
+  }
+
   async pauseAll() {
     const coordinators = new Map();
-    for (const dev of this.getDevices()) {
-      const coord = dev.Coordinator || dev;
+    for (const dev of this.getVisibleDevices()) {
+      const coord = this.getCoordinator(dev.Uuid);
       coordinators.set(coord.Uuid, coord);
     }
     await Promise.allSettled(
@@ -709,4 +1092,4 @@ class RealSonosProvider extends EventEmitter {
   }
 }
 
-module.exports = { RealSonosProvider };
+module.exports = { RealSonosProvider, analyzeZoneGroups };

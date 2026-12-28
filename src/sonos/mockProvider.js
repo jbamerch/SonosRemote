@@ -151,6 +151,9 @@ class MockSonosProvider extends EventEmitter {
       name: 'Dining Room',
       ip: '192.168.10.21',
       model: 'Sonos Arc',
+      bondedLabel: 'Stereo Pair + Sub',
+      hasSub: true,
+      isStereoPair: true,
       isSoundbar: true,
       volume: 42,
       muted: false,
@@ -160,6 +163,10 @@ class MockSonosProvider extends EventEmitter {
       bass: 2,
       treble: 1,
       loudness: true,
+      ledEnabled: true,
+      touchLocked: false,
+      subEnabled: true,
+      subGain: 3,
     });
 
     this.speakers.set(barUuid, {
@@ -167,6 +174,9 @@ class MockSonosProvider extends EventEmitter {
       name: 'Bar',
       ip: '192.168.10.22',
       model: 'Sonos Era 300',
+      bondedLabel: '',
+      hasSub: false,
+      isStereoPair: false,
       isSoundbar: false,
       volume: 38,
       muted: false,
@@ -176,6 +186,10 @@ class MockSonosProvider extends EventEmitter {
       bass: 0,
       treble: 0,
       loudness: true,
+      ledEnabled: true,
+      touchLocked: false,
+      subEnabled: null,
+      subGain: null,
     });
 
     this.speakers.set(patioUuid, {
@@ -183,6 +197,9 @@ class MockSonosProvider extends EventEmitter {
       name: 'Patio',
       ip: '192.168.10.23',
       model: 'Sonos Move 2',
+      bondedLabel: '',
+      hasSub: false,
+      isStereoPair: false,
       isSoundbar: false,
       volume: 30,
       muted: false,
@@ -192,7 +209,34 @@ class MockSonosProvider extends EventEmitter {
       bass: 1,
       treble: 0,
       loudness: true,
+      ledEnabled: true,
+      touchLocked: false,
+      subEnabled: null,
+      subGain: null,
     });
+
+    this.alarms = [
+      {
+        id: 1,
+        startTime: '07:30:00',
+        recurrence: 'WEEKDAYS',
+        enabled: true,
+        roomUuid: diningUuid,
+        volume: 30,
+        duration: '01:00:00',
+        programTitle: 'Evening Jazz Lounge',
+      },
+      {
+        id: 2,
+        startTime: '09:00:00',
+        recurrence: 'WEEKENDS',
+        enabled: false,
+        roomUuid: patioUuid,
+        volume: 35,
+        duration: '01:30:00',
+        programTitle: 'Patio Sunset Chill',
+      },
+    ];
 
     this.groupStates.set(diningUuid, this.createGroupState(0, 'PLAYING', 64));
     this.groupStates.set(barUuid, this.createGroupState(2, 'PAUSED_PLAYBACK', 0));
@@ -366,6 +410,9 @@ class MockSonosProvider extends EventEmitter {
           name: m.name,
           ip: m.ip,
           model: m.model,
+          bondedLabel: m.bondedLabel || '',
+          hasSub: Boolean(m.hasSub),
+          isStereoPair: Boolean(m.isStereoPair),
           isCoordinator: m.uuid === coordUuid,
           volume: m.volume,
           muted: m.muted,
@@ -375,6 +422,10 @@ class MockSonosProvider extends EventEmitter {
           bass: m.bass,
           treble: m.treble,
           loudness: m.loudness,
+          ledEnabled: Boolean(m.ledEnabled),
+          touchLocked: Boolean(m.touchLocked),
+          subEnabled: m.subEnabled,
+          subGain: m.subGain,
         })),
       });
     }
@@ -638,7 +689,114 @@ class MockSonosProvider extends EventEmitter {
     if (typeof settings.loudness === 'boolean') {
       sp.loudness = settings.loudness;
     }
+    if (typeof settings.ledEnabled === 'boolean') {
+      sp.ledEnabled = settings.ledEnabled;
+    }
+    if (typeof settings.touchLocked === 'boolean') {
+      sp.touchLocked = settings.touchLocked;
+    }
+    if (sp.hasSub && typeof settings.subEnabled === 'boolean') {
+      sp.subEnabled = settings.subEnabled;
+    }
+    if (sp.hasSub && settings.subGain !== undefined) {
+      sp.subGain = Math.max(-15, Math.min(15, Math.round(Number(settings.subGain))));
+    }
     this.emit('state.updated');
+  }
+
+  async transferPlayback(sourceUuid, targetUuid) {
+    const srcCoord = this.getCoordinatorUuid(sourceUuid);
+    const targetSp = this.speakers.get(targetUuid);
+    if (!targetSp) throw new Error(`Speaker not found: ${targetUuid}`);
+    if (srcCoord === targetUuid) return;
+
+    const srcState = this.groupStates.get(srcCoord);
+    this.groupStates.set(targetUuid, {
+      ...srcState,
+      queue: [...srcState.queue],
+    });
+    targetSp.coordinatorUuid = targetUuid;
+    srcState.transportState = 'PAUSED_PLAYBACK';
+    this.emit('topology.updated');
+  }
+
+  async switchSource(uuid, source) {
+    const coordUuid = this.getCoordinatorUuid(uuid);
+    const st = this.groupStates.get(coordUuid);
+    const label = source === 'tv' ? 'TV Audio (HDMI eARC)' : 'Line-In Audio';
+    st.queue = [
+      {
+        title: label,
+        artist: source === 'tv' ? 'Home Theater' : 'External Input',
+        album: source === 'tv' ? 'TV' : 'Line-In',
+        durationSeconds: 0,
+        source: source === 'tv' ? 'TV' : 'Line-In',
+        artPath: `/getaa?s=1&u=mock-${source}&label=${encodeURIComponent(label)}`,
+      },
+    ];
+    st.queueIndex = 0;
+    st.positionSeconds = 0;
+    st.transportState = 'PLAYING';
+    this.emit('state.updated');
+  }
+
+  async addToQueue(uuid, { uri, title = 'Queued Track', playNext = false }) {
+    const coordUuid = this.getCoordinatorUuid(uuid);
+    const st = this.groupStates.get(coordUuid);
+    const item = {
+      title,
+      artist: 'Queued',
+      album: uri && uri.includes('/api/stream/') ? 'YouTube' : 'Sonos Queue',
+      durationSeconds: 215,
+      source: uri && uri.includes('/api/stream/') ? 'YouTube' : 'Sonos',
+      artPath: `/getaa?s=1&u=mock-q&label=${encodeURIComponent(title.slice(0, 14))}`,
+    };
+    if (playNext) {
+      st.queue.splice(st.queueIndex + 1, 0, item);
+    } else {
+      st.queue.push(item);
+    }
+    this.emit('state.updated');
+  }
+
+  async saveQueueAsPlaylist(uuid, title) {
+    MOCK_PLAYLISTS.push({
+      id: `pl-${Date.now()}`,
+      title,
+      description: 'Saved Sonos Playlist',
+      source: 'Sonos Playlist',
+      uri: `file:///jffs/settings/savedqueues.rsq#${MOCK_PLAYLISTS.length}`,
+      metadata: '',
+      albumArtPath: `/getaa?s=1&u=mock-pl&label=${encodeURIComponent(title.slice(0, 14))}`,
+    });
+  }
+
+  async browseLibrary(objectId = 'A:ARTIST') {
+    const firstUuid = Array.from(this.speakers.keys())[0];
+    return SAMPLE_TRACKS.map((t, i) => ({
+      id: `${objectId}/${i}`,
+      title: objectId === 'A:ARTIST' ? t.artist : objectId === 'A:ALBUM' ? t.album : t.title,
+      artist: t.artist,
+      album: t.album,
+      isContainer: false,
+      uri: `x-file-cifs://nas/music/track-${i}.flac`,
+      albumArtUrl: rewriteAlbumArtUrl(t.artPath, firstUuid),
+    }));
+  }
+
+  async listAlarms() {
+    return this.alarms.map((a) => ({ ...a }));
+  }
+
+  async patchAlarm(id, { enabled }) {
+    const match = this.alarms.find((a) => Number(a.id) === Number(id));
+    if (!match) throw new Error('Alarm not found');
+    match.enabled = Boolean(enabled);
+  }
+
+  async playAnnouncement({ targetUuid = 'all', streamUrl, volume }) {
+    // In mock mode, acknowledge announcement cleanly without disrupting playback
+    this.emit('state.updated', { announcement: { targetUuid, streamUrl, volume } });
   }
 
   async setSleepTimer(uuid, minutes) {

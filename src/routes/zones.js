@@ -131,12 +131,25 @@ function createZonesRouter({ sonos, db }) {
   });
 
   router.post('/zones/:uuid/audio-settings', async (req, res) => {
-    const { nightMode, speechEnhancement, bass, treble, loudness } = req.body || {};
+    const {
+      nightMode,
+      speechEnhancement,
+      bass,
+      treble,
+      loudness,
+      ledEnabled,
+      touchLocked,
+      subEnabled,
+      subGain,
+    } = req.body || {};
     if (bass !== undefined && (!Number.isFinite(Number(bass)) || Number(bass) < -10 || Number(bass) > 10)) {
       return res.status(400).json({ error: 'Bass must be between -10 and 10' });
     }
     if (treble !== undefined && (!Number.isFinite(Number(treble)) || Number(treble) < -10 || Number(treble) > 10)) {
       return res.status(400).json({ error: 'Treble must be between -10 and 10' });
+    }
+    if (subGain !== undefined && (!Number.isFinite(Number(subGain)) || Number(subGain) < -15 || Number(subGain) > 15)) {
+      return res.status(400).json({ error: 'Subwoofer gain must be between -15 and 15' });
     }
     await sonos.setAudioSettings(req.params.uuid, {
       nightMode,
@@ -144,6 +157,40 @@ function createZonesRouter({ sonos, db }) {
       bass,
       treble,
       loudness,
+      ledEnabled,
+      touchLocked,
+      subEnabled,
+      subGain,
+    });
+    return res.json({ ok: true, zones: sonos.getZones({ role: req.user.role }) });
+  });
+
+  router.post('/zones/:uuid/transfer', async (req, res) => {
+    const { targetUuid } = req.body || {};
+    if (!targetUuid) {
+      return res.status(400).json({ error: 'targetUuid is required' });
+    }
+    await sonos.transferPlayback(req.params.uuid, targetUuid);
+    db.addAuditLog({
+      userId: req.user.id,
+      userName: req.user.name,
+      action: 'zones.transfer',
+      summary: `Moved playback to ${targetUuid}`,
+    });
+    return res.json({ ok: true, zones: sonos.getZones({ role: req.user.role }) });
+  });
+
+  router.post('/zones/:uuid/source', async (req, res) => {
+    const { source } = req.body || {};
+    if (source !== 'tv' && source !== 'line_in') {
+      return res.status(400).json({ error: 'source must be "tv" or "line_in"' });
+    }
+    await sonos.switchSource(req.params.uuid, source);
+    db.addAuditLog({
+      userId: req.user.id,
+      userName: req.user.name,
+      action: `source.${source}`,
+      summary: `Switched ${req.params.uuid} to ${source === 'tv' ? 'TV' : 'Line-In'}`,
     });
     return res.json({ ok: true, zones: sonos.getZones({ role: req.user.role }) });
   });
@@ -166,6 +213,30 @@ function createZonesRouter({ sonos, db }) {
   router.get('/zones/:uuid/queue', async (req, res) => {
     const queue = await sonos.getQueue(req.params.uuid);
     return res.json(queue);
+  });
+
+  router.post('/zones/:uuid/queue/add', async (req, res) => {
+    const { uri, metadata = '', title = 'Track', playNext = false } = req.body || {};
+    if (!uri) {
+      return res.status(400).json({ error: 'URI is required' });
+    }
+    await sonos.addToQueue(req.params.uuid, { uri, metadata, title, playNext });
+    return res.json({ ok: true });
+  });
+
+  router.post('/zones/:uuid/queue/save', async (req, res) => {
+    const { title } = req.body || {};
+    if (!title || !String(title).trim()) {
+      return res.status(400).json({ error: 'Playlist title is required' });
+    }
+    await sonos.saveQueueAsPlaylist(req.params.uuid, String(title).trim());
+    db.addAuditLog({
+      userId: req.user.id,
+      userName: req.user.name,
+      action: 'queue.save',
+      summary: `Saved queue as playlist "${String(title).trim()}"`,
+    });
+    return res.json({ ok: true });
   });
 
   router.post('/zones/:uuid/queue/play', async (req, res) => {

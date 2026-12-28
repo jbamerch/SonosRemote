@@ -302,6 +302,104 @@ async function run() {
     assert.equal(staffUsers.status, 403);
     console.log('  ✓ Controller volume safety cap (90% -> 55%) & admin RBAC (403) verified');
 
+    // 13. Radio Browser, YouTube Search & Play, Bookmarks, Library, Alarms, Transfer, Sources, Intercom
+    const radioRes = await reqJson(baseUrl, '/api/media/radio?tag=jazz', { cookie: adminCookie });
+    assert.equal(radioRes.status, 200);
+    assert.ok(radioRes.data.stations.length > 0);
+
+    const ytSearch = await reqJson(baseUrl, '/api/media/youtube/search?q=lofi', {
+      cookie: adminCookie,
+    });
+    assert.equal(ytSearch.status, 200);
+    assert.ok(ytSearch.data.results.length > 0);
+
+    const ytPlay = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/play-youtube`,
+      {
+        method: 'POST',
+        body: {
+          url: ytSearch.data.results[0].url,
+          title: ytSearch.data.results[0].title,
+        },
+        cookie: adminCookie,
+      }
+    );
+    assert.equal(ytPlay.status, 200);
+
+    const bmSave = await reqJson(baseUrl, '/api/bookmarks', {
+      method: 'POST',
+      body: {
+        title: radioRes.data.stations[0].title,
+        kind: 'radio',
+        uri: radioRes.data.stations[0].uri,
+      },
+      cookie: adminCookie,
+    });
+    assert.equal(bmSave.status, 201);
+
+    const intercom = await reqJson(baseUrl, '/api/intercom/announce', {
+      method: 'POST',
+      body: { text: 'Dinner is ready!', targetUuid: 'all', volume: 45 },
+      cookie: adminCookie,
+    });
+    assert.equal(intercom.status, 200);
+
+    const alarms = await reqJson(baseUrl, '/api/alarms', { cookie: adminCookie });
+    assert.equal(alarms.status, 200);
+    assert.ok(alarms.data.alarms.length > 0);
+    const toggleAlarm = await reqJson(
+      baseUrl,
+      `/api/alarms/${alarms.data.alarms[0].id}`,
+      { method: 'PATCH', body: { enabled: false }, cookie: adminCookie }
+    );
+    assert.equal(toggleAlarm.status, 200);
+
+    const hwRes = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/audio-settings`,
+      {
+        method: 'POST',
+        body: { subEnabled: true, subGain: 4, ledEnabled: false, touchLocked: true },
+        cookie: adminCookie,
+      }
+    );
+    assert.equal(hwRes.status, 200);
+
+    const tvRes = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/source`,
+      { method: 'POST', body: { source: 'tv' }, cookie: adminCookie }
+    );
+    assert.equal(tvRes.status, 200);
+
+    const queueAdd = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/queue/add`,
+      {
+        method: 'POST',
+        body: { uri: chosenFav.uri, title: chosenFav.title, playNext: true },
+        cookie: adminCookie,
+      }
+    );
+    assert.equal(queueAdd.status, 200);
+
+    const queueSave = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/queue/save`,
+      { method: 'POST', body: { title: 'My Saved Mix' }, cookie: adminCookie }
+    );
+    assert.equal(queueSave.status, 200);
+
+    const patioMember = groupAll.data.zones[0].members.find((m) => m.name === 'Patio');
+    const transferRes = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/transfer`,
+      { method: 'POST', body: { targetUuid: patioMember.uuid }, cookie: adminCookie }
+    );
+    assert.equal(transferRes.status, 200);
+    console.log('  ✓ Radio, YouTube, Bookmarks, Intercom, Alarms, Sub/LED/Lock, TV, Queue, Transfer verified');
+
     console.log('\nALL E2E SMOKE TESTS PASSED!');
   } finally {
     if (sseConn) sseConn.close();

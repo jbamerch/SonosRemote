@@ -104,6 +104,16 @@ class AppDatabase {
         played_at TEXT NOT NULL DEFAULT (datetime('now'))
       );
 
+      CREATE TABLE IF NOT EXISTS bookmarks (
+        id INTEGER PRIMARY KEY AUTOINCREMENT,
+        title TEXT NOT NULL,
+        kind TEXT NOT NULL CHECK(kind IN ('radio', 'youtube', 'stream', 'favorite')) DEFAULT 'radio',
+        uri TEXT NOT NULL UNIQUE,
+        subtitle TEXT,
+        album_art_url TEXT,
+        created_at TEXT NOT NULL DEFAULT (datetime('now'))
+      );
+
       CREATE INDEX IF NOT EXISTS idx_audit_logs_created_at ON audit_logs(created_at DESC);
       CREATE INDEX IF NOT EXISTS idx_recently_played_at ON recently_played(played_at DESC);
     `);
@@ -558,6 +568,44 @@ class AppDatabase {
         .prepare('SELECT * FROM recently_played ORDER BY played_at DESC LIMIT ?')
         .all(safeLimit)
     );
+  }
+
+  // ---- Custom Bookmarks (Pinned Radio / YouTube / Streams) ----
+  listBookmarks() {
+    return toPlainList(
+      this.db.prepare('SELECT * FROM bookmarks ORDER BY id DESC').all()
+    );
+  }
+
+  upsertBookmark({ title, kind = 'radio', uri, subtitle = '', albumArtUrl = null }) {
+    const safeKind = ['radio', 'youtube', 'stream', 'favorite'].includes(kind)
+      ? kind
+      : 'radio';
+    this.db
+      .prepare(
+        `INSERT INTO bookmarks (title, kind, uri, subtitle, album_art_url)
+         VALUES (?, ?, ?, ?, ?)
+         ON CONFLICT(uri) DO UPDATE SET
+           title = excluded.title,
+           kind = excluded.kind,
+           subtitle = excluded.subtitle,
+           album_art_url = COALESCE(excluded.album_art_url, bookmarks.album_art_url)`
+      )
+      .run(
+        String(title).trim(),
+        safeKind,
+        String(uri).trim(),
+        String(subtitle || '').trim(),
+        albumArtUrl ? String(albumArtUrl).trim() : null
+      );
+    return toPlain(
+      this.db.prepare('SELECT * FROM bookmarks WHERE uri = ?').get(String(uri).trim())
+    );
+  }
+
+  deleteBookmark(id) {
+    const res = this.db.prepare('DELETE FROM bookmarks WHERE id = ?').run(Number(id));
+    return Number(res.changes) > 0;
   }
 }
 
