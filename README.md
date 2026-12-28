@@ -22,6 +22,8 @@
 
 ## Quick Start (Docker Compose)
 
+> For full Linux image building, Docker Hub (`bindujohal/sonosremote:latest`), Unraid Compose Manager `.env`, and remote access instructions, see **[DEPLOYMENT.md](./DEPLOYMENT.md)**.
+
 1. **Clone the repository and create your `.env` file:**
    ```bash
    git clone https://github.com/jbamerch/SonosRemote.git
