@@ -59,6 +59,20 @@ function buildSonosPlayMode(shuffle, repeat) {
   return 'NORMAL';
 }
 
+function encodeSoapMetadata(meta) {
+  if (!meta || typeof meta !== 'string') return '';
+  const trimmed = meta.trim();
+  if (!trimmed) return '';
+  // Already XML-escaped (e.g. &lt;DIDL-Lite...)
+  if (trimmed.startsWith('&lt;')) return trimmed;
+  return trimmed
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;')
+    .replace(/'/g, '&apos;');
+}
+
 function buildRadioDidlMetadata(uri, title = 'Live Stream') {
   const safeTitle = String(title || 'Live Stream')
     .replace(/&/g, '&amp;')
@@ -912,7 +926,7 @@ class RealSonosProvider extends EventEmitter {
     await coord.AVTransportService.AddURIToQueue({
       InstanceID: 0,
       EnqueuedURI: uri,
-      EnqueuedURIMetaData: metadata || '',
+      EnqueuedURIMetaData: encodeSoapMetadata(metadata),
       DesiredFirstTrackNumberEnqueued: 0,
       EnqueueAsNext: Boolean(playNext),
     });
@@ -1036,7 +1050,7 @@ class RealSonosProvider extends EventEmitter {
       const added = await coord.AVTransportService.AddURIToQueue({
         InstanceID: 0,
         EnqueuedURI: uri,
-        EnqueuedURIMetaData: metadata || '',
+        EnqueuedURIMetaData: encodeSoapMetadata(metadata),
         DesiredFirstTrackNumberEnqueued: 0,
         EnqueueAsNext: false,
       });
@@ -1049,17 +1063,18 @@ class RealSonosProvider extends EventEmitter {
     if (isQueueContainerUri(uri, metadata)) {
       await playViaQueue();
     } else {
-      const effectiveMeta =
+      const rawMeta =
         metadata ||
         (String(uri).startsWith('x-rincon-mp3radio://')
           ? buildRadioDidlMetadata(uri, title)
           : '');
+      const encodedMeta = encodeSoapMetadata(rawMeta);
       try {
-        if (effectiveMeta) {
+        if (encodedMeta) {
           await coord.AVTransportService.SetAVTransportURI({
             InstanceID: 0,
             CurrentURI: uri,
-            CurrentURIMetaData: effectiveMeta,
+            CurrentURIMetaData: encodedMeta,
           });
         } else {
           await coord.SetAVTransportURI(uri);
@@ -1067,8 +1082,6 @@ class RealSonosProvider extends EventEmitter {
         await coord.Play();
       } catch (err) {
         const code = Number(err && err.UpnpErrorCode);
-        // Sonos returns 714 (Illegal MIME-Type) or 800 when a playlist/container favorite
-        // must be enqueued into the speaker queue rather than set directly as AVTransportURI.
         if (code === 714 || code === 800) {
           await playViaQueue();
         } else {
@@ -1240,4 +1253,5 @@ module.exports = {
   analyzeZoneGroups,
   isQueueContainerUri,
   buildRadioDidlMetadata,
+  encodeSoapMetadata,
 };

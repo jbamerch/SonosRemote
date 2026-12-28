@@ -4,6 +4,7 @@ const {
   analyzeZoneGroups,
   isQueueContainerUri,
   buildRadioDidlMetadata,
+  encodeSoapMetadata,
 } = require('../src/sonos/realProvider');
 const { isValidYoutubeUrl, getLanIp } = require('../src/media/streamProxy');
 
@@ -120,13 +121,18 @@ describe('Sonos Container Favorites & Subnet-Aware LAN IP', () => {
     );
   });
 
-  it('builds valid DIDL-Lite radio metadata with escaped XML', () => {
+  it('builds valid DIDL-Lite radio metadata and XML-escapes it for SOAP envelopes', () => {
     const xml = buildRadioDidlMetadata(
       'x-rincon-mp3radio://192.168.1.77:3050/api/stream/abc.mp3',
       'Rock & Roll <Live>'
     );
     assert.ok(xml.includes('object.item.audioItem.audioBroadcast'));
     assert.ok(xml.includes('Rock &amp; Roll &lt;Live&gt;'));
+
+    const soapSafe = encodeSoapMetadata(xml);
+    assert.ok(soapSafe.startsWith('&lt;DIDL-Lite'));
+    assert.equal(soapSafe.includes('<'), false);
+    assert.equal(encodeSoapMetadata(soapSafe), soapSafe); // idempotent
   });
 
   it('prefers host LAN IP matching Sonos speaker subnet over docker0 172.17.0.1', () => {

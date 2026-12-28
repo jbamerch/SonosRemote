@@ -53,12 +53,26 @@
     }
 
     return `
-      <!-- Target Room & Custom Stream -->
+      <!-- Interactive Target Room Selector & Custom Stream -->
       <div class="flex items-center justify-between gap-2">
-        <div class="text-xs text-slate-400 truncate">
-          Target: <span class="text-sky-300 font-semibold">${h.esc(zone ? zone.name : 'No Speaker')}</span>
+        <div class="flex items-center gap-2 flex-1 min-w-0">
+          <label for="browse-room-select" class="text-xs text-slate-400 shrink-0">Play on:</label>
+          <select id="browse-room-select" class="rounded-xl bg-obsidian-850 border border-sky-400/35 px-3 py-2 min-h-[40px] text-xs font-semibold text-sky-300 flex-1 min-w-0 focus:outline-none focus:ring-2 focus:ring-sky-400/60">
+            ${
+              state.zones.length === 0
+                ? '<option value="">No speakers found</option>'
+                : state.zones
+                    .map(
+                      (z) =>
+                        `<option value="${h.esc(z.coordinatorUuid)}" ${
+                          zone && z.coordinatorUuid === zone.coordinatorUuid ? 'selected' : ''
+                        }>${h.esc(z.name)}${z.isPlaying ? ' (Playing)' : ''}</option>`
+                    )
+                    .join('')
+            }
+          </select>
         </div>
-        <button id="btn-custom-stream" class="btn-secondary text-xs py-2 px-3 min-h-[38px]">
+        <button id="btn-custom-stream" class="btn-secondary text-xs py-2 px-3 min-h-[40px] shrink-0">
           ${icons.get('radio')} Custom URL
         </button>
       </div>
@@ -395,6 +409,16 @@
   }
 
   function bindBrowseEvents(container, state, h) {
+    const roomSelect = container.querySelector('#browse-room-select');
+    if (roomSelect) {
+      roomSelect.onchange = () => {
+        if (roomSelect.value) {
+          state.selectedZoneId = roomSelect.value;
+          h.renderCurrentTab();
+        }
+      };
+    }
+
     container.querySelectorAll('[data-fav-filter]').forEach((btn) => {
       btn.onclick = async () => {
         state.favFilter = btn.dataset.favFilter;
