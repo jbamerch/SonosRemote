@@ -237,6 +237,20 @@ class SonosController extends EventEmitter {
     });
   }
 
+  async tryPlayNativeYoutubeMusic(uuid, payload) {
+    if (typeof this.provider.tryPlayNativeYoutubeMusic !== 'function') return false;
+    const ok = await this.provider.tryPlayNativeYoutubeMusic(uuid, payload);
+    if (ok) {
+      this.db.recordRecentlyPlayed({
+        title: payload.title || 'YouTube Music',
+        uri: payload.url || `https://www.youtube.com/watch?v=${payload.videoId}`,
+        albumArtUrl: payload.albumArtUrl || null,
+        source: 'YouTube Music',
+      });
+    }
+    return ok;
+  }
+
   async setAudioSettings(uuid, settings) {
     return this.provider.setAudioSettings(uuid, settings);
   }

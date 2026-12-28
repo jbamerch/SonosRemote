@@ -99,7 +99,7 @@ class MediaStreamProxy {
       if (!fs.existsSync(this.cacheDir)) return;
       const files = fs
         .readdirSync(this.cacheDir)
-        .filter((f) => f.endsWith('.mp3'))
+        .filter((f) => f.endsWith('.m4a') || f.endsWith('.mp3'))
         .map((f) => {
           const full = path.join(this.cacheDir, f);
           const st = fs.statSync(full);
@@ -184,16 +184,17 @@ class MediaStreamProxy {
   registerToken(entry, peerIp = null) {
     this.pruneExpired();
     const token = crypto.randomBytes(24).toString('hex');
-    this.tokens.set(token, { ...entry, createdAt: Date.now() });
+    const ext = entry.ext || 'mp3';
+    this.tokens.set(token, { ...entry, ext, createdAt: Date.now() });
     const host = getLanIp(this.config, peerIp);
     const port = this.config.port || 3050;
-    const httpUrl = `http://${host}:${port}/api/stream/${token}.mp3`;
-    const sonosRadioUri = `x-rincon-mp3radio://${host}:${port}/api/stream/${token}.mp3`;
+    const httpUrl = `http://${host}:${port}/api/stream/${token}.${ext}`;
+    const sonosRadioUri = `x-rincon-mp3radio://${host}:${port}/api/stream/${token}.${ext}`;
     return { token, httpUrl, sonosRadioUri };
   }
 
   getTokenEntry(token) {
-    const clean = String(token || '').replace(/\.mp3$/i, '');
+    const clean = String(token || '').replace(/\.(mp3|m4a)$/i, '');
     const entry = this.tokens.get(clean);
     if (!entry) return null;
     if (Date.now() - entry.createdAt > TOKEN_TTL_MS) {
@@ -300,6 +301,8 @@ class MediaStreamProxy {
       return this.registerToken(
         {
           type: 'youtube_file',
+          ext: 'm4a',
+          contentType: 'audio/mp4',
           url: cleanUrl,
           filePath: null,
           title: String(title || 'YouTube Audio').trim(),
@@ -315,12 +318,14 @@ class MediaStreamProxy {
 
     fs.mkdirSync(this.cacheDir, { recursive: true });
 
-    // Reuse cached MP3 if we already downloaded this exact video recently
+    // Reuse cached M4A if we already downloaded this exact video recently
     const existing = this.cachedByUrl.get(cleanUrl);
     if (existing && fs.existsSync(existing.filePath)) {
       const registered = this.registerToken(
         {
           type: 'youtube_file',
+          ext: 'm4a',
+          contentType: 'audio/mp4',
           url: cleanUrl,
           filePath: existing.filePath,
           title: existing.title,
@@ -335,26 +340,21 @@ class MediaStreamProxy {
     }
 
     const fileId = crypto.createHash('sha1').update(cleanUrl).digest('hex').slice(0, 16);
-    const outputTemplate = path.join(this.cacheDir, `${fileId}.%(ext)s`);
-    const finalMp3Path = path.join(this.cacheDir, `${fileId}.mp3`);
+    const rawTemplate = path.join(this.cacheDir, `${fileId}.raw.%(ext)s`);
+    const finalM4aPath = path.join(this.cacheDir, `${fileId}.m4a`);
 
-    // Download & extract MP3 via yt-dlp itself (handles YouTube TLS/PO-token/JS challenges
-    // cleanly without ffmpeg 403s, and finishes BEFORE Sonos connects so Sonos never times out).
-    // Try fast android_vr client first (no 14s sleep), then fall back to default yt-dlp clients.
+    // Download audio-only M4A (format 140 AAC-LC — never downloads video!).
+    // Then faststart-remux (-c copy -movflags +faststart) in ~50ms so Sonos S1/S2
+    // play native AAC smoothly with zero VBR-MP3 stutter and zero CPU transcoding.
     const baseArgs = [
       ...this.getYtDlpCookieArgs(),
       '-f',
-      'bestaudio/best',
+      '140/bestaudio[ext=m4a]/bestaudio/best',
       '--no-playlist',
       '--no-warnings',
-      '--extract-audio',
-      '--audio-format',
-      'mp3',
-      '--audio-quality',
-      '192K',
       '--print-json',
       '-o',
-      outputTemplate,
+      rawTemplate,
       cleanUrl,
     ];
 
@@ -367,10 +367,6 @@ class MediaStreamProxy {
     } catch (firstErr) {
       console.warn(`[YouTube] Fast client fallback: ${firstErr.message.slice(0, 180)}`);
       stdout = await runDownload([]);
-    }
-
-    if (!fs.existsSync(finalMp3Path)) {
-      throw new Error('YouTube audio download completed but MP3 file was not created');
     }
 
     let info = {};
@@ -386,6 +382,61 @@ class MediaStreamProxy {
       }
     }
 
+    // Locate the downloaded raw audio file
+    const downloadedFile = fs
+      .readdirSync(this.cacheDir)
+      .map((f) => path.join(this.cacheDir, f))
+      .find((f) => path.basename(f).startsWith(`${fileId}.raw.`));
+
+    if (!downloadedFile || !fs.existsSync(downloadedFile)) {
+      throw new Error('YouTube audio download completed but audio file was not created');
+    }
+
+    const isAlreadyAacM4a =
+      downloadedFile.endsWith('.m4a') ||
+      downloadedFile.endsWith('.mp4') ||
+      String(info.acodec || '').startsWith('mp4a');
+
+    // Remux with faststart (moov atom at byte 0) — zero-transcode stream copy when already AAC!
+    const ffArgs = isAlreadyAacM4a
+      ? [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          downloadedFile,
+          '-vn',
+          '-c:a',
+          'copy',
+          '-movflags',
+          '+faststart',
+          finalM4aPath,
+        ]
+      : [
+          '-y',
+          '-hide_banner',
+          '-loglevel',
+          'error',
+          '-i',
+          downloadedFile,
+          '-vn',
+          '-c:a',
+          'aac',
+          '-b:a',
+          '192k',
+          '-movflags',
+          '+faststart',
+          finalM4aPath,
+        ];
+
+    await execFileAsync('ffmpeg', ffArgs, 45000);
+    try {
+      fs.unlinkSync(downloadedFile);
+    } catch {
+      // ignore
+    }
+
     const resolvedTitle =
       title && title !== 'YouTube Stream' && title !== 'YouTube Audio'
         ? String(title).trim()
@@ -395,11 +446,13 @@ class MediaStreamProxy {
         ? info.thumbnail
         : null;
 
-    const sizeKb = Math.round(fs.statSync(finalMp3Path).size / 1024);
-    console.log(`[YouTube] Cached "${resolvedTitle}" (${sizeKb} KB MP3)`);
+    const sizeKb = Math.round(fs.statSync(finalM4aPath).size / 1024);
+    console.log(
+      `[YouTube] Cached "${resolvedTitle}" (${sizeKb} KB M4A faststart, ${isAlreadyAacM4a ? 'direct copy' : 'aac'})`
+    );
 
     this.cachedByUrl.set(cleanUrl, {
-      filePath: finalMp3Path,
+      filePath: finalM4aPath,
       title: resolvedTitle,
       thumb: resolvedThumb,
       createdAt: Date.now(),
@@ -409,8 +462,10 @@ class MediaStreamProxy {
     const registered = this.registerToken(
       {
         type: 'youtube_file',
+        ext: 'm4a',
+        contentType: 'audio/mp4',
         url: cleanUrl,
-        filePath: finalMp3Path,
+        filePath: finalM4aPath,
         title: resolvedTitle,
       },
       peerIp
@@ -552,8 +607,9 @@ class MediaStreamProxy {
       }
 
       if (entry.type === 'youtube_file') {
+        const mime = entry.contentType || 'audio/mp4';
         if (this.config.mockSonos) {
-          res.setHeader('Content-Type', 'audio/mpeg');
+          res.setHeader('Content-Type', mime);
           return res.status(200).send(Buffer.from('ID3MOCKYOUTUBE'));
         }
 
@@ -562,7 +618,7 @@ class MediaStreamProxy {
         }
 
         const total = fs.statSync(entry.filePath).size;
-        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Content-Type', mime);
         res.setHeader('Accept-Ranges', 'bytes');
         res.setHeader('Cache-Control', 'no-store');
 
@@ -574,10 +630,19 @@ class MediaStreamProxy {
         const range = req.headers.range;
         if (range && typeof range === 'string' && range.startsWith('bytes=')) {
           const [startStr, endStr] = range.replace(/^bytes=/, '').split('-');
-          const start = startStr ? Math.max(0, parseInt(startStr, 10) || 0) : 0;
-          const end = endStr
-            ? Math.min(total - 1, parseInt(endStr, 10))
-            : total - 1;
+          let start;
+          let end;
+          if (!startStr && endStr) {
+            // Suffix range (e.g. bytes=-65536) used by Sonos to probe tags/end of file
+            const suffix = parseInt(endStr, 10) || 0;
+            start = Math.max(0, total - suffix);
+            end = total - 1;
+          } else {
+            start = startStr ? Math.max(0, parseInt(startStr, 10) || 0) : 0;
+            end = endStr
+              ? Math.min(total - 1, parseInt(endStr, 10))
+              : total - 1;
+          }
           if (start <= end && start < total) {
             res.status(206);
             res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);

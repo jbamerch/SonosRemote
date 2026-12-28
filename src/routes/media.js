@@ -34,17 +34,46 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
       return res.status(400).json({ error: 'YouTube URL is required' });
     }
 
+    // Extract 11-char YouTube videoId to try native Sonos YouTube Music (sid=284) FIRST!
+    const idMatch = String(url).match(
+      /(?:v=|youtu\.be\/|shorts\/|embed\/)([a-zA-Z0-9_-]{11})/
+    );
+    const videoId = idMatch ? idMatch[1] : null;
+
+    if (videoId && !config.mockSonos) {
+      const nativeOk = await sonos.tryPlayNativeYoutubeMusic(req.params.uuid, {
+        videoId,
+        url,
+        title,
+        albumArtUrl,
+        mode,
+      });
+      if (nativeOk) {
+        db.addAuditLog({
+          userId: req.user.id,
+          userName: req.user.name,
+          action: mode === 'play' ? 'playback.youtube_music' : 'queue.youtube_music',
+          summary: `${mode === 'play' ? 'Played' : 'Queued'} native YouTube Music "${title}"`,
+        });
+        return res.json({
+          ok: true,
+          nativeYoutubeMusic: true,
+          zones: sonos.getZones({ role: req.user.role }),
+        });
+      }
+    }
+
     const peerIp = sonos.getSpeakerIp(req.params.uuid) || sonos.getFirstSpeakerIp();
     const stream = await streamProxy.createYoutubeStream(url, title, peerIp);
     const finalTitle = stream.resolvedTitle || title;
     const finalArt = albumArtUrl || stream.resolvedThumb || null;
 
-    // Use standard HTTP MP3 URL (served with full Content-Length + 206 Range support)
-    // so Sonos S1/S2 play it reliably as a real seekable music track.
+    // Fallback: native M4A faststart file (zero MP3 transcode, full 206 Range support)
     if (mode === 'queue' || mode === 'next') {
       await sonos.addToQueue(req.params.uuid, {
         uri: stream.httpUrl,
         title: finalTitle,
+        albumArtUrl: finalArt,
         playNext: mode === 'next',
       });
     } else {
@@ -66,6 +95,7 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
 
     return res.json({
       ok: true,
+      nativeYoutubeMusic: false,
       zones: sonos.getZones({ role: req.user.role }),
     });
   });

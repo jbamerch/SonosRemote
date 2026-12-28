@@ -83,6 +83,8 @@ function buildAudioTrackDidlMetadata(uri, title = 'Audio Track', albumArtUrl = n
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
     .replace(/>/g, '&gt;');
+  const isM4a = String(uri || '').toLowerCase().endsWith('.m4a');
+  const protocolInfo = isM4a ? 'http-get:*:audio/mp4:*' : 'http-get:*:audio/mpeg:*';
   const artTag =
     albumArtUrl && /^https?:\/\//i.test(String(albumArtUrl))
       ? `<upnp:albumArtURI>${String(albumArtUrl)
@@ -90,7 +92,7 @@ function buildAudioTrackDidlMetadata(uri, title = 'Audio Track', albumArtUrl = n
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')}</upnp:albumArtURI>`
       : '';
-  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:audio/mpeg:*">${safeUri}</res></item></DIDL-Lite>`;
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="${protocolInfo}">${safeUri}</res></item></DIDL-Lite>`;
 }
 
 function buildRadioDidlMetadata(uri, title = 'Live Stream', albumArtUrl = null) {
@@ -230,6 +232,7 @@ class RealSonosProvider extends EventEmitter {
     this.invisibleUuids = new Set();
     this.bondedMeta = new Map();
     this.coordinatorByUuid = new Map();
+    this.ytMusicAccount = null; // { sn, cdudn } auto-detected from Sonos sid=284 favorites/state
     this.syncInterval = null;
     this.emitTimer = null;
     this.isScanning = false;
@@ -422,6 +425,7 @@ class RealSonosProvider extends EventEmitter {
     try {
       const pos = await device.AVTransportService.GetPositionInfo();
       if (pos) {
+        this.captureYoutubeMusicServiceInfo(pos.TrackURI || device.CurrentTrackUri, '');
         cache.positionSeconds = parseHmsToSeconds(pos.RelTime);
         cache.durationSeconds = parseHmsToSeconds(pos.TrackDuration);
         cache.positionUpdatedAt = Date.now();
@@ -1000,6 +1004,78 @@ class RealSonosProvider extends EventEmitter {
     this.scheduleEmit('state.updated');
   }
 
+  captureYoutubeMusicServiceInfo(uri = '', resMd = '') {
+    const u = String(uri || '');
+    if (!u.includes('sid=284')) return;
+    const snMatch = u.match(/[?&]sn=(\d+)/i);
+    const cdudnMatch = String(resMd || '').match(/SA_RINCON\d+[^<"]+/i);
+    if (snMatch || cdudnMatch) {
+      this.ytMusicAccount = {
+        sn: snMatch ? snMatch[1] : (this.ytMusicAccount && this.ytMusicAccount.sn) || '1',
+        cdudn: cdudnMatch
+          ? cdudnMatch[0]
+          : (this.ytMusicAccount && this.ytMusicAccount.cdudn) ||
+            'SA_RINCON72711_X_#Svc72711-0-Token',
+      };
+    }
+  }
+
+  /**
+   * Attempts native Sonos YouTube Music (sid=284) playback directly using the
+   * user's linked paid YouTube Music account in Sonos (zero download / zero transcoding).
+   * Returns true if Sonos accepted native playback, false to fall back to M4A stream.
+   */
+  async tryPlayNativeYoutubeMusic(uuid, { videoId, title, albumArtUrl, mode = 'play' }) {
+    if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return false;
+    if (!this.ytMusicAccount) {
+      // Trigger a quick favorites check once to see if sid=284 is linked
+      await this.getFavorites().catch(() => {});
+    }
+    if (!this.ytMusicAccount) return false;
+
+    const coord = this.getCoordinator(uuid);
+    const { sn, cdudn } = this.ytMusicAccount;
+    const trackUri = `x-sonos-http:t%3a${videoId}.mp4?sid=284&flags=8224&sn=${sn}`;
+    const safeTitle = String(title || 'YouTube Music')
+      .replace(/&/g, '&amp;')
+      .replace(/</g, '&lt;')
+      .replace(/>/g, '&gt;');
+    const artTag =
+      albumArtUrl && /^https?:\/\//i.test(String(albumArtUrl))
+        ? `<upnp:albumArtURI>${String(albumArtUrl).replace(/&/g, '&amp;')}</upnp:albumArtURI>`
+        : '';
+    const didl = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="10032028t%3a${videoId}" parentID="1004206c" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">${cdudn}</desc></item></DIDL-Lite>`;
+    const encoded = encodeSoapMetadata(didl);
+
+    try {
+      if (mode === 'queue' || mode === 'next') {
+        await coord.AVTransportService.AddURIToQueue({
+          InstanceID: 0,
+          EnqueuedURI: trackUri,
+          EnqueuedURIMetaData: encoded,
+          DesiredFirstTrackNumberEnqueued: 0,
+          EnqueueAsNext: mode === 'next',
+        });
+      } else {
+        await coord.AVTransportService.SetAVTransportURI({
+          InstanceID: 0,
+          CurrentURI: trackUri,
+          CurrentURIMetaData: encoded,
+        });
+        await coord.Play();
+      }
+      console.log(`[YouTube Music] Native sid=284 playback started for ${videoId} (sn=${sn})`);
+      await this.refreshDevicePosition(coord);
+      this.scheduleEmit('state.updated');
+      return true;
+    } catch (err) {
+      console.warn(
+        `[YouTube Music] Native sid=284 fallback to M4A for ${videoId}: ${err.message}`
+      );
+      return false;
+    }
+  }
+
   async getFavorites() {
     const devices = this.getVisibleDevices();
     if (devices.length === 0) return [];
@@ -1017,6 +1093,7 @@ class RealSonosProvider extends EventEmitter {
         const uri = item.TrackUri || '';
         if (!uri || seen.has(uri)) continue;
         seen.add(uri);
+        this.captureYoutubeMusicServiceInfo(uri, item.ResMD || '');
         items.push({
           id: item.ItemId || `fav-${items.length}`,
           title: item.Title || 'Favorite',
