@@ -27,6 +27,7 @@ services:
       MOCK_SONOS: ${MOCK_SONOS:-false}
       DB_PATH: /app/data/sonosremote.db
     volumes:
+      - /etc/localtime:/etc/localtime:ro
       - ${DATA_DIR:-./data}:/app/data
     labels:
       - "net.unraid.docker.webui=http://[IP]:[PORT:${PORT:-3050}]/"

@@ -44,6 +44,7 @@ docker push bindujohal/sonosremote:latest   # if using Docker Hub
 1. Open **Docker → Compose** in Unraid and create a new stack (e.g. `sonosremote`).
 2. Paste the contents of [`docker-compose.yml`](./docker-compose.yml) into the Compose file editor.
    - If pulling your prebuilt image from Docker Hub (`bindujohal/sonosremote:latest`), you can remove the `build: .` line in Unraid's editor.
+   - `docker-compose.yml` mounts `/etc/localtime:/etc/localtime:ro` and `${DATA_DIR:-./data}:/app/data` (set `DATA_DIR=/mnt/user/appdata/sonosremote` in `.env` so SQLite lives on Unraid `appdata` rather than `/boot`).
 3. Open the stack's **`.env` file** editor in Unraid and add:
    ```env
    NODE_ENV=production
