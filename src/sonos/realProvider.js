@@ -73,6 +73,26 @@ function encodeSoapMetadata(meta) {
     .replace(/'/g, '&apos;');
 }
 
+function buildAudioTrackDidlMetadata(uri, title = 'Audio Track', albumArtUrl = null) {
+  const safeTitle = String(title || 'Audio Track')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+  const safeUri = String(uri || '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;');
+  const artTag =
+    albumArtUrl && /^https?:\/\//i.test(String(albumArtUrl))
+      ? `<upnp:albumArtURI>${String(albumArtUrl)
+          .replace(/&/g, '&amp;')
+          .replace(/</g, '&lt;')
+          .replace(/>/g, '&gt;')}</upnp:albumArtURI>`
+      : '';
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="http-get:*:audio/mpeg:*">${safeUri}</res></item></DIDL-Lite>`;
+}
+
 function buildRadioDidlMetadata(uri, title = 'Live Stream', albumArtUrl = null) {
   const safeTitle = String(title || 'Live Stream')
     .replace(/&/g, '&amp;')
@@ -927,13 +947,18 @@ class RealSonosProvider extends EventEmitter {
     };
   }
 
-  async addToQueue(uuid, { uri, metadata = '', playNext = false }) {
+  async addToQueue(uuid, { uri, metadata = '', title = 'Audio Track', albumArtUrl = null, playNext = false }) {
     const coord = this.getCoordinator(uuid);
     if (!uri) throw new Error('URI is required');
+    const rawMeta =
+      metadata ||
+      (String(uri).includes('/api/stream/')
+        ? buildAudioTrackDidlMetadata(uri, title, albumArtUrl)
+        : '');
     await coord.AVTransportService.AddURIToQueue({
       InstanceID: 0,
       EnqueuedURI: uri,
-      EnqueuedURIMetaData: encodeSoapMetadata(metadata),
+      EnqueuedURIMetaData: encodeSoapMetadata(rawMeta),
       DesiredFirstTrackNumberEnqueued: 0,
       EnqueueAsNext: Boolean(playNext),
     });
@@ -1074,7 +1099,9 @@ class RealSonosProvider extends EventEmitter {
         metadata ||
         (String(uri).startsWith('x-rincon-mp3radio://')
           ? buildRadioDidlMetadata(uri, title, albumArtUrl)
-          : '');
+          : String(uri).includes('/api/stream/')
+            ? buildAudioTrackDidlMetadata(uri, title, albumArtUrl)
+            : '');
       const encodedMeta = encodeSoapMetadata(rawMeta);
       try {
         if (encodedMeta) {

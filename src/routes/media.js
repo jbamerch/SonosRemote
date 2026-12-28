@@ -39,15 +39,17 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
     const finalTitle = stream.resolvedTitle || title;
     const finalArt = albumArtUrl || stream.resolvedThumb || null;
 
+    // Use standard HTTP MP3 URL (served with full Content-Length + 206 Range support)
+    // so Sonos S1/S2 play it reliably as a real seekable music track.
     if (mode === 'queue' || mode === 'next') {
       await sonos.addToQueue(req.params.uuid, {
-        uri: stream.sonosRadioUri,
+        uri: stream.httpUrl,
         title: finalTitle,
         playNext: mode === 'next',
       });
     } else {
       await sonos.playFavorite(req.params.uuid, {
-        uri: stream.sonosRadioUri,
+        uri: stream.httpUrl,
         metadata: '',
         title: finalTitle,
         source: 'YouTube',

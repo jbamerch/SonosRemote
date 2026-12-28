@@ -90,6 +90,33 @@ class MediaStreamProxy {
       config.dbPath && config.dbPath !== ':memory:'
         ? path.join(path.dirname(config.dbPath), 'youtube-cookies.txt')
         : path.join(os.tmpdir(), 'sonosremote-youtube-cookies.txt');
+    this.cacheDir = path.join(os.tmpdir(), 'sonosremote-yt-cache');
+    this.cachedByUrl = new Map(); // normalizedUrl -> { filePath, title, thumb, createdAt }
+  }
+
+  pruneCacheFiles(maxFiles = 25) {
+    try {
+      if (!fs.existsSync(this.cacheDir)) return;
+      const files = fs
+        .readdirSync(this.cacheDir)
+        .filter((f) => f.endsWith('.mp3'))
+        .map((f) => {
+          const full = path.join(this.cacheDir, f);
+          const st = fs.statSync(full);
+          return { full, mtimeMs: st.mtimeMs };
+        })
+        .sort((a, b) => b.mtimeMs - a.mtimeMs);
+
+      for (const old of files.slice(maxFiles)) {
+        try {
+          fs.unlinkSync(old.full);
+        } catch {
+          // ignore
+        }
+      }
+    } catch {
+      // ignore
+    }
   }
 
   hasYoutubeCookies() {
@@ -268,13 +295,13 @@ class MediaStreamProxy {
       throw new Error('Provide a valid YouTube URL (youtube.com or youtu.be)');
     }
 
+    const cleanUrl = url.trim();
     if (this.config.mockSonos) {
       return this.registerToken(
         {
-          type: 'youtube',
-          url: url.trim(),
-          directUrl: url.trim(),
-          httpHeaders: {},
+          type: 'youtube_file',
+          url: cleanUrl,
+          filePath: null,
           title: String(title || 'YouTube Audio').trim(),
         },
         peerIp
@@ -286,37 +313,77 @@ class MediaStreamProxy {
       throw new Error('yt-dlp and ffmpeg are required for YouTube playback.');
     }
 
-    // Pre-resolve the direct CDN audio URL BEFORE telling Sonos to Play().
-    // This eliminates yt-dlp's 14s [download] sleep delay and duplicate extractions
-    // when Sonos probes the stream, so ffmpeg delivers MP3 bytes in <300ms.
-    const stdout = await execFileAsync(
-      'yt-dlp',
-      [
-        ...this.getYtDlpCookieArgs(),
-        '-f',
-        'bestaudio[ext=m4a]/bestaudio/best',
-        '--no-playlist',
-        '--no-warnings',
-        '--skip-download',
-        '--dump-single-json',
-        url.trim(),
-      ],
-      25000
-    );
+    fs.mkdirSync(this.cacheDir, { recursive: true });
 
-    let info;
-    try {
-      info = JSON.parse(stdout.trim());
-    } catch {
-      throw new Error('Failed to parse YouTube stream metadata');
+    // Reuse cached MP3 if we already downloaded this exact video recently
+    const existing = this.cachedByUrl.get(cleanUrl);
+    if (existing && fs.existsSync(existing.filePath)) {
+      const registered = this.registerToken(
+        {
+          type: 'youtube_file',
+          url: cleanUrl,
+          filePath: existing.filePath,
+          title: existing.title,
+        },
+        peerIp
+      );
+      return {
+        ...registered,
+        resolvedTitle: existing.title,
+        resolvedThumb: existing.thumb,
+      };
     }
 
-    const directUrl =
-      info.url ||
-      (Array.isArray(info.requested_formats) && info.requested_formats[0]?.url) ||
-      null;
-    if (!directUrl || !/^https?:\/\//i.test(directUrl)) {
-      throw new Error('Could not resolve playable audio URL from YouTube');
+    const fileId = crypto.createHash('sha1').update(cleanUrl).digest('hex').slice(0, 16);
+    const outputTemplate = path.join(this.cacheDir, `${fileId}.%(ext)s`);
+    const finalMp3Path = path.join(this.cacheDir, `${fileId}.mp3`);
+
+    // Download & extract MP3 via yt-dlp itself (handles YouTube TLS/PO-token/JS challenges
+    // cleanly without ffmpeg 403s, and finishes BEFORE Sonos connects so Sonos never times out).
+    // Try fast android_vr client first (no 14s sleep), then fall back to default yt-dlp clients.
+    const baseArgs = [
+      ...this.getYtDlpCookieArgs(),
+      '-f',
+      'bestaudio/best',
+      '--no-playlist',
+      '--no-warnings',
+      '--extract-audio',
+      '--audio-format',
+      'mp3',
+      '--audio-quality',
+      '192K',
+      '--print-json',
+      '-o',
+      outputTemplate,
+      cleanUrl,
+    ];
+
+    const runDownload = (extraArgs = []) =>
+      execFileAsync('yt-dlp', [...extraArgs, ...baseArgs], 90000);
+
+    let stdout = '';
+    try {
+      stdout = await runDownload(['--extractor-args', 'youtube:player_client=android_vr']);
+    } catch (firstErr) {
+      console.warn(`[YouTube] Fast client fallback: ${firstErr.message.slice(0, 180)}`);
+      stdout = await runDownload([]);
+    }
+
+    if (!fs.existsSync(finalMp3Path)) {
+      throw new Error('YouTube audio download completed but MP3 file was not created');
+    }
+
+    let info = {};
+    const lines = stdout.trim().split('\n').reverse();
+    for (const line of lines) {
+      if (line.trim().startsWith('{')) {
+        try {
+          info = JSON.parse(line.trim());
+          break;
+        } catch {
+          // ignore
+        }
+      }
     }
 
     const resolvedTitle =
@@ -328,16 +395,22 @@ class MediaStreamProxy {
         ? info.thumbnail
         : null;
 
-    console.log(
-      `[YouTube] Resolved "${resolvedTitle}" (format=${info.format_id || 'auto'}, ext=${info.ext || 'audio'})`
-    );
+    const sizeKb = Math.round(fs.statSync(finalMp3Path).size / 1024);
+    console.log(`[YouTube] Cached "${resolvedTitle}" (${sizeKb} KB MP3)`);
+
+    this.cachedByUrl.set(cleanUrl, {
+      filePath: finalMp3Path,
+      title: resolvedTitle,
+      thumb: resolvedThumb,
+      createdAt: Date.now(),
+    });
+    this.pruneCacheFiles(25);
 
     const registered = this.registerToken(
       {
-        type: 'youtube',
-        url: url.trim(),
-        directUrl,
-        httpHeaders: info.http_headers || {},
+        type: 'youtube_file',
+        url: cleanUrl,
+        filePath: finalMp3Path,
         title: resolvedTitle,
       },
       peerIp
@@ -478,73 +551,44 @@ class MediaStreamProxy {
         return res.status(200).send(entry.buffer);
       }
 
-      if (entry.type === 'youtube') {
-        res.setHeader('Content-Type', 'audio/mpeg');
-        res.setHeader('Cache-Control', 'no-store');
-        res.setHeader('icy-name', entry.title.replace(/[\r\n]/g, ' ').slice(0, 80));
-        if (req.method === 'HEAD') return res.status(200).end();
-
+      if (entry.type === 'youtube_file') {
         if (this.config.mockSonos) {
+          res.setHeader('Content-Type', 'audio/mpeg');
           return res.status(200).send(Buffer.from('ID3MOCKYOUTUBE'));
         }
 
-        const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
-        const hdrs = entry.httpHeaders || {};
-        if (hdrs['User-Agent']) {
-          ffmpegArgs.push('-user_agent', String(hdrs['User-Agent']));
-        }
-        const extraHeaders = Object.entries(hdrs)
-          .filter(([k]) => k.toLowerCase() !== 'user-agent')
-          .map(([k, v]) => `${k}: ${String(v).replace(/[\r\n]/g, '')}`)
-          .join('\r\n');
-        if (extraHeaders) {
-          ffmpegArgs.push('-headers', `${extraHeaders}\r\n`);
+        if (!entry.filePath || !fs.existsSync(entry.filePath)) {
+          return res.status(404).end();
         }
 
-        ffmpegArgs.push(
-          '-reconnect',
-          '1',
-          '-reconnect_streamed',
-          '1',
-          '-reconnect_delay_max',
-          '5',
-          '-i',
-          entry.directUrl,
-          '-vn',
-          '-f',
-          'mp3',
-          '-ab',
-          '192k',
-          '-ar',
-          '44100',
-          '-ac',
-          '2',
-          'pipe:1'
-        );
+        const total = fs.statSync(entry.filePath).size;
+        res.setHeader('Content-Type', 'audio/mpeg');
+        res.setHeader('Accept-Ranges', 'bytes');
+        res.setHeader('Cache-Control', 'no-store');
 
-        const ffmpeg = spawn('ffmpeg', ffmpegArgs);
+        if (req.method === 'HEAD') {
+          res.setHeader('Content-Length', String(total));
+          return res.status(200).end();
+        }
 
-        ffmpeg.stderr.on('data', (chunk) => {
-          const msg = chunk.toString().trim();
-          if (msg) console.warn(`[YouTube ffmpeg] ${msg}`);
-        });
-
-        ffmpeg.stdout.pipe(res);
-
-        const cleanup = () => {
-          try {
-            ffmpeg.kill('SIGKILL');
-          } catch {
-            // ignore
+        const range = req.headers.range;
+        if (range && typeof range === 'string' && range.startsWith('bytes=')) {
+          const [startStr, endStr] = range.replace(/^bytes=/, '').split('-');
+          const start = startStr ? Math.max(0, parseInt(startStr, 10) || 0) : 0;
+          const end = endStr
+            ? Math.min(total - 1, parseInt(endStr, 10))
+            : total - 1;
+          if (start <= end && start < total) {
+            res.status(206);
+            res.setHeader('Content-Range', `bytes ${start}-${end}/${total}`);
+            res.setHeader('Content-Length', String(end - start + 1));
+            fs.createReadStream(entry.filePath, { start, end }).pipe(res);
+            return undefined;
           }
-        };
+        }
 
-        req.on('close', cleanup);
-        res.on('close', cleanup);
-        ffmpeg.on('error', () => {
-          cleanup();
-          if (!res.headersSent) res.status(502).end();
-        });
+        res.setHeader('Content-Length', String(total));
+        fs.createReadStream(entry.filePath).pipe(res);
         return undefined;
       }
 
