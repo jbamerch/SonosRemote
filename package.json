@@ -1,0 +1,33 @@
+{
+  "name": "sonos-remote",
+  "version": "1.0.0",
+  "description": "Self-hosted remote Sonos controller with Docker and installable Mobile PWA",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "dev": "MOCK_SONOS=true node --watch src/server.js",
+    "build:css": "tailwindcss -i ./src/styles/input.css -o ./public/assets/styles.css --minify",
+    "build": "npm run build:css",
+    "lint:syntax": "node scripts/check-syntax.js",
+    "test": "node --test test/*.test.js",
+    "test:e2e": "node scripts/e2e-smoke.js"
+  },
+  "engines": {
+    "node": ">=22.5.0"
+  },
+  "dependencies": {
+    "@svrooij/sonos": "^2.5.1",
+    "bcryptjs": "^2.4.3",
+    "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
+    "dotenv": "^16.4.7",
+    "express": "^5.1.0",
+    "express-rate-limit": "^7.5.0",
+    "helmet": "^8.1.0",
+    "jsonwebtoken": "^9.0.2",
+    "node-cron": "^3.0.3"
+  },
+  "devDependencies": {
+    "tailwindcss": "^3.4.17"
+  }
+}
