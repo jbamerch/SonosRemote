@@ -268,21 +268,86 @@ class MediaStreamProxy {
       throw new Error('Provide a valid YouTube URL (youtube.com or youtu.be)');
     }
 
-    if (!this.config.mockSonos) {
-      const available = await this.checkYoutubeTools();
-      if (!available) {
-        throw new Error('yt-dlp and ffmpeg are required for YouTube playback.');
-      }
+    if (this.config.mockSonos) {
+      return this.registerToken(
+        {
+          type: 'youtube',
+          url: url.trim(),
+          directUrl: url.trim(),
+          httpHeaders: {},
+          title: String(title || 'YouTube Audio').trim(),
+        },
+        peerIp
+      );
     }
 
-    return this.registerToken(
+    const available = await this.checkYoutubeTools();
+    if (!available) {
+      throw new Error('yt-dlp and ffmpeg are required for YouTube playback.');
+    }
+
+    // Pre-resolve the direct CDN audio URL BEFORE telling Sonos to Play().
+    // This eliminates yt-dlp's 14s [download] sleep delay and duplicate extractions
+    // when Sonos probes the stream, so ffmpeg delivers MP3 bytes in <300ms.
+    const stdout = await execFileAsync(
+      'yt-dlp',
+      [
+        ...this.getYtDlpCookieArgs(),
+        '-f',
+        'bestaudio[ext=m4a]/bestaudio/best',
+        '--no-playlist',
+        '--no-warnings',
+        '--skip-download',
+        '--dump-single-json',
+        url.trim(),
+      ],
+      25000
+    );
+
+    let info;
+    try {
+      info = JSON.parse(stdout.trim());
+    } catch {
+      throw new Error('Failed to parse YouTube stream metadata');
+    }
+
+    const directUrl =
+      info.url ||
+      (Array.isArray(info.requested_formats) && info.requested_formats[0]?.url) ||
+      null;
+    if (!directUrl || !/^https?:\/\//i.test(directUrl)) {
+      throw new Error('Could not resolve playable audio URL from YouTube');
+    }
+
+    const resolvedTitle =
+      title && title !== 'YouTube Stream' && title !== 'YouTube Audio'
+        ? String(title).trim()
+        : String(info.title || 'YouTube Audio').trim();
+    const resolvedThumb =
+      info.thumbnail && String(info.thumbnail).startsWith('https://')
+        ? info.thumbnail
+        : null;
+
+    console.log(
+      `[YouTube] Resolved "${resolvedTitle}" (format=${info.format_id || 'auto'}, ext=${info.ext || 'audio'})`
+    );
+
+    const registered = this.registerToken(
       {
         type: 'youtube',
         url: url.trim(),
-        title: String(title || 'YouTube Audio').trim(),
+        directUrl,
+        httpHeaders: info.http_headers || {},
+        title: resolvedTitle,
       },
       peerIp
     );
+
+    return {
+      ...registered,
+      resolvedTitle,
+      resolvedThumb,
+    };
   }
 
   /**
@@ -423,24 +488,28 @@ class MediaStreamProxy {
           return res.status(200).send(Buffer.from('ID3MOCKYOUTUBE'));
         }
 
-        const ytdlp = spawn('yt-dlp', [
-          ...this.getYtDlpCookieArgs(),
-          '-f',
-          'bestaudio/best',
-          '--no-playlist',
-          '--no-part',
-          '--no-warnings',
-          '-o',
-          '-',
-          entry.url,
-        ]);
+        const ffmpegArgs = ['-hide_banner', '-loglevel', 'error'];
+        const hdrs = entry.httpHeaders || {};
+        if (hdrs['User-Agent']) {
+          ffmpegArgs.push('-user_agent', String(hdrs['User-Agent']));
+        }
+        const extraHeaders = Object.entries(hdrs)
+          .filter(([k]) => k.toLowerCase() !== 'user-agent')
+          .map(([k, v]) => `${k}: ${String(v).replace(/[\r\n]/g, '')}`)
+          .join('\r\n');
+        if (extraHeaders) {
+          ffmpegArgs.push('-headers', `${extraHeaders}\r\n`);
+        }
 
-        const ffmpeg = spawn('ffmpeg', [
-          '-hide_banner',
-          '-loglevel',
-          'error',
+        ffmpegArgs.push(
+          '-reconnect',
+          '1',
+          '-reconnect_streamed',
+          '1',
+          '-reconnect_delay_max',
+          '5',
           '-i',
-          'pipe:0',
+          entry.directUrl,
           '-vn',
           '-f',
           'mp3',
@@ -450,27 +519,19 @@ class MediaStreamProxy {
           '44100',
           '-ac',
           '2',
-          'pipe:1',
-        ]);
+          'pipe:1'
+        );
 
-        ytdlp.stderr.on('data', (chunk) => {
-          const msg = chunk.toString().trim();
-          if (msg) console.warn(`[YouTube yt-dlp] ${msg}`);
-        });
+        const ffmpeg = spawn('ffmpeg', ffmpegArgs);
+
         ffmpeg.stderr.on('data', (chunk) => {
           const msg = chunk.toString().trim();
           if (msg) console.warn(`[YouTube ffmpeg] ${msg}`);
         });
 
-        ytdlp.stdout.pipe(ffmpeg.stdin);
         ffmpeg.stdout.pipe(res);
 
         const cleanup = () => {
-          try {
-            ytdlp.kill('SIGKILL');
-          } catch {
-            // ignore
-          }
           try {
             ffmpeg.kill('SIGKILL');
           } catch {
@@ -480,15 +541,10 @@ class MediaStreamProxy {
 
         req.on('close', cleanup);
         res.on('close', cleanup);
-        ytdlp.on('error', () => {
-          cleanup();
-          if (!res.headersSent) res.status(502).end();
-        });
         ffmpeg.on('error', () => {
           cleanup();
           if (!res.headersSent) res.status(502).end();
         });
-        ytdlp.stdin?.end();
         return undefined;
       }
 

@@ -36,20 +36,22 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
 
     const peerIp = sonos.getSpeakerIp(req.params.uuid) || sonos.getFirstSpeakerIp();
     const stream = await streamProxy.createYoutubeStream(url, title, peerIp);
+    const finalTitle = stream.resolvedTitle || title;
+    const finalArt = albumArtUrl || stream.resolvedThumb || null;
 
     if (mode === 'queue' || mode === 'next') {
       await sonos.addToQueue(req.params.uuid, {
         uri: stream.sonosRadioUri,
-        title,
+        title: finalTitle,
         playNext: mode === 'next',
       });
     } else {
       await sonos.playFavorite(req.params.uuid, {
         uri: stream.sonosRadioUri,
         metadata: '',
-        title,
+        title: finalTitle,
         source: 'YouTube',
-        albumArtUrl,
+        albumArtUrl: finalArt,
       });
     }
 
@@ -57,7 +59,7 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
       userId: req.user.id,
       userName: req.user.name,
       action: mode === 'play' ? 'playback.youtube' : 'queue.youtube',
-      summary: `${mode === 'play' ? 'Played' : 'Queued'} YouTube "${title}"`,
+      summary: `${mode === 'play' ? 'Played' : 'Queued'} YouTube "${finalTitle}"`,
     });
 
     return res.json({
