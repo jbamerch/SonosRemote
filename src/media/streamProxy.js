@@ -336,6 +336,7 @@ class MediaStreamProxy {
         ...registered,
         resolvedTitle: existing.title,
         resolvedThumb: existing.thumb,
+        resolvedDuration: existing.durationSeconds || 0,
       };
     }
 
@@ -440,15 +441,18 @@ class MediaStreamProxy {
         ? info.thumbnail
         : null;
 
+    const resolvedDuration = Math.max(0, Math.round(Number(info.duration) || 0));
+
     const sizeKb = Math.round(fs.statSync(finalM4aPath).size / 1024);
     console.log(
-      `[YouTube] Cached "${resolvedTitle}" (${sizeKb} KB M4A faststart, ${isAlreadyAacM4a ? 'direct copy' : 'aac'})`
+      `[YouTube] Cached "${resolvedTitle}" (${sizeKb} KB M4A faststart, ${resolvedDuration}s, ${isAlreadyAacM4a ? 'direct copy' : 'aac'})`
     );
 
     this.cachedByUrl.set(cleanUrl, {
       filePath: finalM4aPath,
       title: resolvedTitle,
       thumb: resolvedThumb,
+      durationSeconds: resolvedDuration,
       createdAt: Date.now(),
     });
     this.pruneCacheFiles(25);
@@ -469,6 +473,7 @@ class MediaStreamProxy {
       ...registered,
       resolvedTitle,
       resolvedThumb,
+      resolvedDuration,
     };
   }
 

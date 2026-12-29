@@ -73,7 +73,12 @@ function encodeSoapMetadata(meta) {
     .replace(/'/g, '&apos;');
 }
 
-function buildAudioTrackDidlMetadata(uri, title = 'Audio Track', albumArtUrl = null) {
+function buildAudioTrackDidlMetadata(
+  uri,
+  title = 'Audio Track',
+  albumArtUrl = null,
+  durationSeconds = 0
+) {
   const safeTitle = String(title || 'Audio Track')
     .replace(/&/g, '&amp;')
     .replace(/</g, '&lt;')
@@ -85,6 +90,10 @@ function buildAudioTrackDidlMetadata(uri, title = 'Audio Track', albumArtUrl = n
     .replace(/>/g, '&gt;');
   const isM4a = String(uri || '').toLowerCase().endsWith('.m4a');
   const protocolInfo = isM4a ? 'http-get:*:audio/mp4:*' : 'http-get:*:audio/mpeg:*';
+  const durAttr =
+    Number(durationSeconds) > 0
+      ? ` duration="${formatSecondsToHms(durationSeconds)}"`
+      : '';
   const artTag =
     albumArtUrl && /^https?:\/\//i.test(String(albumArtUrl))
       ? `<upnp:albumArtURI>${String(albumArtUrl)
@@ -92,7 +101,7 @@ function buildAudioTrackDidlMetadata(uri, title = 'Audio Track', albumArtUrl = n
           .replace(/</g, '&lt;')
           .replace(/>/g, '&gt;')}</upnp:albumArtURI>`
       : '';
-  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="${protocolInfo}">${safeUri}</res></item></DIDL-Lite>`;
+  return `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="-1" parentID="-1" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><res protocolInfo="${protocolInfo}"${durAttr}>${safeUri}</res></item></DIDL-Lite>`;
 }
 
 function buildRadioDidlMetadata(uri, title = 'Live Stream', albumArtUrl = null) {
@@ -372,14 +381,16 @@ class RealSonosProvider extends EventEmitter {
       this.scheduleEmit('state.updated');
     });
     device.Events.on(SonosEvents.CurrentTransportState, () => {
-      this.refreshDevicePosition(device).catch(() => {});
-      this.scheduleEmit('state.updated');
+      this.refreshDevicePosition(device)
+        .catch(() => {})
+        .finally(() => this.scheduleEmit('state.updated'));
     });
     device.Events.on(SonosEvents.CurrentTrackMetadata, (track) => {
       const cache = this.ensureCache(device);
       cache.trackMeta = track;
-      this.refreshDevicePosition(device).catch(() => {});
-      this.scheduleEmit('state.updated');
+      this.refreshDevicePosition(device)
+        .catch(() => {})
+        .finally(() => this.scheduleEmit('state.updated'));
     });
     device.Events.on(SonosEvents.GroupName, () => {
       this.syncTopology().then(() => this.scheduleEmit('topology.updated')).catch(() => {});
@@ -426,9 +437,21 @@ class RealSonosProvider extends EventEmitter {
     try {
       const pos = await device.AVTransportService.GetPositionInfo();
       if (pos) {
-        this.captureYoutubeMusicServiceInfo(pos.TrackURI || device.CurrentTrackUri, '');
+        const trackUri = pos.TrackURI || device.CurrentTrackUri || '';
+        this.captureYoutubeMusicServiceInfo(trackUri, '');
         cache.positionSeconds = parseHmsToSeconds(pos.RelTime);
-        cache.durationSeconds = parseHmsToSeconds(pos.TrackDuration);
+        const reportedDur = parseHmsToSeconds(pos.TrackDuration);
+        if (reportedDur > 0) {
+          cache.durationSeconds = reportedDur;
+        } else if (
+          cache.fallbackTrackUri &&
+          trackUri === cache.fallbackTrackUri &&
+          cache.fallbackDurationSeconds > 0
+        ) {
+          cache.durationSeconds = cache.fallbackDurationSeconds;
+        } else {
+          cache.durationSeconds = 0;
+        }
         cache.positionUpdatedAt = Date.now();
         if (pos.TrackMetaData && typeof pos.TrackMetaData === 'object') {
           cache.trackMeta = pos.TrackMetaData;
@@ -952,13 +975,16 @@ class RealSonosProvider extends EventEmitter {
     };
   }
 
-  async addToQueue(uuid, { uri, metadata = '', title = 'Audio Track', albumArtUrl = null, playNext = false }) {
+  async addToQueue(
+    uuid,
+    { uri, metadata = '', title = 'Audio Track', albumArtUrl = null, durationSeconds = 0, playNext = false }
+  ) {
     const coord = this.getCoordinator(uuid);
     if (!uri) throw new Error('URI is required');
     const rawMeta =
       metadata ||
       (String(uri).includes('/api/stream/')
-        ? buildAudioTrackDidlMetadata(uri, title, albumArtUrl)
+        ? buildAudioTrackDidlMetadata(uri, title, albumArtUrl, durationSeconds)
         : '');
     await coord.AVTransportService.AddURIToQueue({
       InstanceID: 0,
@@ -1367,9 +1393,24 @@ class RealSonosProvider extends EventEmitter {
     }));
   }
 
-  async playFavorite(uuid, { uri, metadata = '', title = 'Favorite', albumArtUrl = null }) {
+  async playFavorite(
+    uuid,
+    { uri, metadata = '', title = 'Favorite', albumArtUrl = null, durationSeconds = 0 }
+  ) {
     const coord = this.getCoordinator(uuid);
     if (!uri) throw new Error('Favorite URI is required');
+
+    const cache = this.ensureCache(coord);
+    if (Number(durationSeconds) > 0) {
+      cache.fallbackTrackUri = uri;
+      cache.fallbackDurationSeconds = Math.round(Number(durationSeconds));
+      cache.durationSeconds = Math.round(Number(durationSeconds));
+      cache.positionSeconds = 0;
+      cache.positionUpdatedAt = Date.now();
+    } else {
+      cache.fallbackTrackUri = null;
+      cache.fallbackDurationSeconds = 0;
+    }
 
     const playViaQueue = async () => {
       await coord.AVTransportService.RemoveAllTracksFromQueue({ InstanceID: 0 });
@@ -1394,7 +1435,7 @@ class RealSonosProvider extends EventEmitter {
         (String(uri).startsWith('x-rincon-mp3radio://')
           ? buildRadioDidlMetadata(uri, title, albumArtUrl)
           : String(uri).includes('/api/stream/')
-            ? buildAudioTrackDidlMetadata(uri, title, albumArtUrl)
+            ? buildAudioTrackDidlMetadata(uri, title, albumArtUrl, durationSeconds)
             : '');
       const encodedMeta = encodeSoapMetadata(rawMeta);
       try {
@@ -1420,6 +1461,13 @@ class RealSonosProvider extends EventEmitter {
 
     await this.refreshDevicePosition(coord);
     this.scheduleEmit('state.updated');
+    // Re-sync position/duration once Sonos finishes TRANSITIONING -> PLAYING
+    const followUp = setTimeout(() => {
+      this.refreshDevicePosition(coord)
+        .then(() => this.scheduleEmit('state.updated'))
+        .catch(() => {});
+    }, 1500);
+    if (followUp.unref) followUp.unref();
   }
 
   async setAudioSettings(uuid, settings = {}) {

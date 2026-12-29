@@ -38,6 +38,7 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
     const stream = await streamProxy.createYoutubeStream(url, title, peerIp);
     const finalTitle = stream.resolvedTitle || title;
     const finalArt = albumArtUrl || stream.resolvedThumb || null;
+    const durationSeconds = Number(stream.resolvedDuration) || 0;
 
     // Native M4A faststart file (zero MP3 transcode, full 206 Range support)
     if (mode === 'queue' || mode === 'next') {
@@ -45,6 +46,7 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
         uri: stream.httpUrl,
         title: finalTitle,
         albumArtUrl: finalArt,
+        durationSeconds,
         playNext: mode === 'next',
       });
     } else {
@@ -54,6 +56,7 @@ function createMediaRouter({ sonos, db, streamProxy, config, requireAdmin }) {
         title: finalTitle,
         source: 'YouTube',
         albumArtUrl: finalArt,
+        durationSeconds,
       });
     }
 
