@@ -358,16 +358,7 @@ class MediaStreamProxy {
       cleanUrl,
     ];
 
-    const runDownload = (extraArgs = []) =>
-      execFileAsync('yt-dlp', [...extraArgs, ...baseArgs], 90000);
-
-    let stdout = '';
-    try {
-      stdout = await runDownload(['--extractor-args', 'youtube:player_client=android_vr']);
-    } catch (firstErr) {
-      console.warn(`[YouTube] Fast client fallback: ${firstErr.message.slice(0, 180)}`);
-      stdout = await runDownload([]);
-    }
+    const stdout = await execFileAsync('yt-dlp', baseArgs, 90000);
 
     let info = {};
     const lines = stdout.trim().split('\n').reverse();

@@ -1057,11 +1057,18 @@ class RealSonosProvider extends EventEmitter {
           EnqueueAsNext: mode === 'next',
         });
       } else {
-        await coord.AVTransportService.SetAVTransportURI({
+        // Sonos S2 requires cloud service tracks (x-sonos-http:?sid=284) to be enqueued
+        // via AddURIToQueue -> SwitchToQueue -> Play (SetAVTransportURI returns UPnP 800).
+        const added = await coord.AVTransportService.AddURIToQueue({
           InstanceID: 0,
-          CurrentURI: trackUri,
-          CurrentURIMetaData: encoded,
+          EnqueuedURI: trackUri,
+          EnqueuedURIMetaData: encoded,
+          DesiredFirstTrackNumberEnqueued: 0,
+          EnqueueAsNext: true,
         });
+        await coord.SwitchToQueue();
+        const trackNum = Number(added && added.FirstTrackNumberEnqueued) || 1;
+        await coord.SeekTrack(trackNum);
         await coord.Play();
       }
       console.log(`[YouTube Music] Native sid=284 playback started for ${videoId} (sn=${sn})`);
