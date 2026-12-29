@@ -233,6 +233,7 @@ class RealSonosProvider extends EventEmitter {
     this.bondedMeta = new Map();
     this.coordinatorByUuid = new Map();
     this.ytMusicAccount = null; // { sn, cdudn } auto-detected from Sonos sid=284 favorites/state
+    this.ytmSearchCategories = null; // cached SMAPI search category map
     this.syncInterval = null;
     this.emitTimer = null;
     this.isScanning = false;
@@ -1021,66 +1022,275 @@ class RealSonosProvider extends EventEmitter {
   }
 
   /**
-   * Attempts native Sonos YouTube Music (sid=284) playback directly using the
-   * user's linked paid YouTube Music account in Sonos (zero download / zero transcoding).
-   * Returns true if Sonos accepted native playback, false to fall back to M4A stream.
+   * Builds an authenticated Sonos SMAPI client for YouTube Music (serviceId 284).
+   * Loads saved credentials from SQLite (if provided) or Sonos SystemPropertiesService.
    */
-  async tryPlayNativeYoutubeMusic(uuid, { videoId, title, albumArtUrl, mode = 'play' }) {
-    if (!videoId || !/^[a-zA-Z0-9_-]{11}$/.test(videoId)) return false;
+  async getYoutubeMusicClient(savedCreds = null, onSaveCreds = null) {
+    const devices = this.getVisibleDevices();
+    if (devices.length === 0) throw new Error('No Sonos speakers discovered');
+    const dev = devices[0];
+
+    const opts = {};
+    if (savedCreds && savedCreds.authToken && savedCreds.key) {
+      opts.authToken = savedCreds.authToken;
+      opts.key = savedCreds.key;
+    }
+
+    const client = await dev.MusicServicesClient(284, opts);
+
+    // Mirror refreshed SMAPI tokens into SQLite as well as Sonos SystemProperties
+    const origSave = client.options.saveNewAccount;
+    client.options.saveNewAccount = async (serviceId, key, token) => {
+      if (typeof onSaveCreds === 'function') {
+        try {
+          onSaveCreds({ key, authToken: token });
+        } catch {
+          // ignore
+        }
+      }
+      if (typeof origSave === 'function') {
+        try {
+          await origSave(serviceId, key, token);
+        } catch {
+          // ignore
+        }
+      }
+    };
+
+    return client;
+  }
+
+  async startYoutubeMusicLink() {
+    const client = await this.getYoutubeMusicClient();
+    const link = await client.GetLoginLink();
+    if (!link || !link.regUrl || !link.linkCode) {
+      throw new Error('YouTube Music did not return a login link');
+    }
+    return {
+      regUrl: link.regUrl,
+      linkCode: link.linkCode,
+      showLinkCode: Boolean(link.showLinkCode),
+    };
+  }
+
+  async completeYoutubeMusicLink(linkCode, onSaveCreds = null) {
+    const client = await this.getYoutubeMusicClient(null, onSaveCreds);
+    const data = await client.GetDeviceAuthToken(String(linkCode || '').trim());
+    if (!data || !data.authToken || !data.privateKey) {
+      throw new Error('Authorization not completed yet — finish signing in on Google first, then try again.');
+    }
+    if (typeof onSaveCreds === 'function') {
+      onSaveCreds({ key: data.privateKey, authToken: data.authToken });
+    }
+    return { ok: true };
+  }
+
+  normalizeSmapiItems(res) {
+    const collections = Array.isArray(res && res.mediaCollection)
+      ? res.mediaCollection
+      : [];
+    const tracks = Array.isArray(res && res.mediaMetadata) ? res.mediaMetadata : [];
+
+    const items = [];
+    for (const c of collections) {
+      items.push({
+        id: String(c.id || ''),
+        title: String(c.title || 'Collection'),
+        artist: String(c.artist || c.summary || ''),
+        album: '',
+        itemType: String(c.itemType || 'playlist'),
+        isContainer: true,
+        canPlay: Boolean(c.canPlay),
+        durationSeconds: 0,
+        albumArtUrl:
+          c.albumArtURI && String(c.albumArtURI).startsWith('https://')
+            ? String(c.albumArtURI)
+            : null,
+      });
+    }
+    for (const t of tracks) {
+      const tm = t.trackMetadata || {};
+      const art = tm.albumArtURI || t.albumArtURI || '';
+      items.push({
+        id: String(t.id || ''),
+        title: String(t.title || 'Track'),
+        artist: String(tm.artist || t.artist || ''),
+        album: String(tm.album || t.album || ''),
+        itemType: String(t.itemType || 'track'),
+        isContainer: false,
+        canPlay: true,
+        durationSeconds: Number(tm.duration) || 0,
+        albumArtUrl: String(art).startsWith('https://') ? String(art) : null,
+      });
+    }
+    return items.filter((i) => i.id);
+  }
+
+  async browseYoutubeMusic(id = 'root', savedCreds = null, onSaveCreds = null) {
+    const client = await this.getYoutubeMusicClient(savedCreds, onSaveCreds);
+    if (!client.authToken || !client.key) {
+      const err = new Error('Connect your YouTube Music account first.');
+      err.status = 400;
+      throw err;
+    }
+    const res = await client.GetMetadata({
+      id: String(id || 'root'),
+      index: 0,
+      count: 35,
+    });
+    return this.normalizeSmapiItems(res);
+  }
+
+  async searchYoutubeMusic(term, category = 'tracks', savedCreds = null, onSaveCreds = null) {
+    const q = String(term || '').trim();
+    if (!q) throw new Error('Search term is required');
+    const client = await this.getYoutubeMusicClient(savedCreds, onSaveCreds);
+    if (!client.authToken || !client.key) {
+      const err = new Error('Connect your YouTube Music account first.');
+      err.status = 400;
+      throw err;
+    }
+
+    // Discover real SMAPI search category IDs for YouTube Music once and cache them
+    if (!this.ytmSearchCategories) {
+      const searchMeta = await client
+        .GetMetadata({ id: 'search', index: 0, count: 20 })
+        .catch(() => null);
+      const cats = Array.isArray(searchMeta && searchMeta.mediaCollection)
+        ? searchMeta.mediaCollection
+        : [];
+      const map = {};
+      for (const c of cats) {
+        const cid = String(c.id || '');
+        const title = String(c.title || cid).toLowerCase();
+        if (title.includes('track') || title.includes('song')) map.tracks = cid;
+        else if (title.includes('playlist')) map.playlists = cid;
+        else if (title.includes('album')) map.albums = cid;
+        else if (title.includes('artist')) map.artists = cid;
+        if (!map.default && cid) map.default = cid;
+      }
+      this.ytmSearchCategories = map;
+    }
+
+    const searchId =
+      this.ytmSearchCategories[category] ||
+      this.ytmSearchCategories.tracks ||
+      this.ytmSearchCategories.default ||
+      'search:tracks';
+
+    const res = await client.Search({
+      id: searchId,
+      term: q,
+      index: 0,
+      count: 25,
+    });
+    return this.normalizeSmapiItems(res);
+  }
+
+  /**
+   * Plays a real YouTube Music SMAPI item (ALkSOi... ID) natively on Sonos in < 0.5s
+   * using the exact Sonos S2 sid=284 format observed on real Sonos speakers.
+   */
+  async playYoutubeMusicItem(
+    uuid,
+    { id, itemType = 'track', title = 'YouTube Music', artist = '', album = '', albumArtUrl = null, mode = 'play' }
+  ) {
+    if (!id) throw new Error('YouTube Music item id is required');
     if (!this.ytMusicAccount) {
-      // Trigger a quick favorites check once to see if sid=284 is linked
       await this.getFavorites().catch(() => {});
     }
-    if (!this.ytMusicAccount) return false;
 
     const coord = this.getCoordinator(uuid);
-    const { sn, cdudn } = this.ytMusicAccount;
-    const trackUri = `x-sonos-http:t%3a${videoId}.mp4?sid=284&flags=8224&sn=${sn}`;
-    const safeTitle = String(title || 'YouTube Music')
-      .replace(/&/g, '&amp;')
-      .replace(/</g, '&lt;')
-      .replace(/>/g, '&gt;');
+    const sn = (this.ytMusicAccount && this.ytMusicAccount.sn) || '2';
+    const cdudn =
+      (this.ytMusicAccount && this.ytMusicAccount.cdudn) ||
+      'SA_RINCON72711_X_#Svc72711-0-Token';
+
+    const escXml = (s) =>
+      String(s || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;')
+        .replace(/"/g, '&quot;');
+
+    const isContainer =
+      itemType !== 'track' && itemType !== 'stream';
+
     const artTag =
       albumArtUrl && /^https?:\/\//i.test(String(albumArtUrl))
-        ? `<upnp:albumArtURI>${String(albumArtUrl).replace(/&/g, '&amp;')}</upnp:albumArtURI>`
+        ? `<upnp:albumArtURI>${escXml(albumArtUrl)}</upnp:albumArtURI>`
         : '';
-    const didl = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="10032028t%3a${videoId}" parentID="1004206c" restricted="true"><dc:title>${safeTitle}</dc:title>${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">${cdudn}</desc></item></DIDL-Lite>`;
+
+    let uri;
+    let didl;
+
+    if (isContainer) {
+      const prefix = itemType === 'album' ? '1004004c' : '1006004c';
+      const upnpClass =
+        itemType === 'album'
+          ? 'object.container.album.musicAlbum'
+          : 'object.container.playlistContainer';
+      uri = `x-rincon-cpcontainer:${prefix}${id}?sid=284&flags=76&sn=${sn}`;
+      didl = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="${prefix}${escXml(id)}" parentID="${prefix}${escXml(id)}" restricted="true"><dc:title>${escXml(title)}</dc:title>${artTag}<upnp:class>${upnpClass}</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">${cdudn}</desc></item></DIDL-Lite>`;
+    } else {
+      // Exact native track URI format observed on Sonos S2 for YouTube Music (sid=284)
+      uri = `x-sonosapi-hls-static:${id}?sid=284&flags=8&sn=${sn}`;
+      didl = `<DIDL-Lite xmlns:dc="http://purl.org/dc/elements/1.1/" xmlns:upnp="urn:schemas-upnp-org:metadata-1-0/upnp/" xmlns:r="urn:schemas-rinconnetworks-com:metadata-1-0/" xmlns="urn:schemas-upnp-org:metadata-1-0/DIDL-Lite/"><item id="00032020${escXml(id)}" parentID="0004206c" restricted="true"><dc:title>${escXml(title)}</dc:title>${artist ? `<dc:creator>${escXml(artist)}</dc:creator>` : ''}${album ? `<upnp:album>${escXml(album)}</upnp:album>` : ''}${artTag}<upnp:class>object.item.audioItem.musicTrack</upnp:class><desc id="cdudn" nameSpace="urn:schemas-rinconnetworks-com:metadata-1-0/">${cdudn}</desc></item></DIDL-Lite>`;
+    }
+
     const encoded = encodeSoapMetadata(didl);
 
-    try {
-      if (mode === 'queue' || mode === 'next') {
-        await coord.AVTransportService.AddURIToQueue({
+    if (mode === 'queue' || mode === 'next') {
+      await coord.AVTransportService.AddURIToQueue({
+        InstanceID: 0,
+        EnqueuedURI: uri,
+        EnqueuedURIMetaData: encoded,
+        DesiredFirstTrackNumberEnqueued: 0,
+        EnqueueAsNext: mode === 'next',
+      });
+    } else if (isContainer) {
+      await coord.AVTransportService.RemoveAllTracksFromQueue({ InstanceID: 0 });
+      const added = await coord.AVTransportService.AddURIToQueue({
+        InstanceID: 0,
+        EnqueuedURI: uri,
+        EnqueuedURIMetaData: encoded,
+        DesiredFirstTrackNumberEnqueued: 0,
+        EnqueueAsNext: false,
+      });
+      await coord.SwitchToQueue();
+      const first = Number(added && added.FirstTrackNumberEnqueued) || 1;
+      await coord.SeekTrack(first);
+      await coord.Play();
+    } else {
+      try {
+        await coord.AVTransportService.SetAVTransportURI({
           InstanceID: 0,
-          EnqueuedURI: trackUri,
-          EnqueuedURIMetaData: encoded,
-          DesiredFirstTrackNumberEnqueued: 0,
-          EnqueueAsNext: mode === 'next',
+          CurrentURI: uri,
+          CurrentURIMetaData: encoded,
         });
-      } else {
-        // Sonos S2 requires cloud service tracks (x-sonos-http:?sid=284) to be enqueued
-        // via AddURIToQueue -> SwitchToQueue -> Play (SetAVTransportURI returns UPnP 800).
-        const added = await coord.AVTransportService.AddURIToQueue({
-          InstanceID: 0,
-          EnqueuedURI: trackUri,
-          EnqueuedURIMetaData: encoded,
-          DesiredFirstTrackNumberEnqueued: 0,
-          EnqueueAsNext: true,
-        });
-        await coord.SwitchToQueue();
-        const trackNum = Number(added && added.FirstTrackNumberEnqueued) || 1;
-        await coord.SeekTrack(trackNum);
         await coord.Play();
+      } catch (err) {
+        const code = Number(err && err.UpnpErrorCode);
+        if (code === 714 || code === 800) {
+          const added = await coord.AVTransportService.AddURIToQueue({
+            InstanceID: 0,
+            EnqueuedURI: uri,
+            EnqueuedURIMetaData: encoded,
+            DesiredFirstTrackNumberEnqueued: 0,
+            EnqueueAsNext: true,
+          });
+          await coord.SwitchToQueue();
+          const num = Number(added && added.FirstTrackNumberEnqueued) || 1;
+          await coord.SeekTrack(num);
+          await coord.Play();
+        } else {
+          throw err;
+        }
       }
-      console.log(`[YouTube Music] Native sid=284 playback started for ${videoId} (sn=${sn})`);
-      await this.refreshDevicePosition(coord);
-      this.scheduleEmit('state.updated');
-      return true;
-    } catch (err) {
-      console.warn(
-        `[YouTube Music] Native sid=284 fallback to M4A for ${videoId}: ${err.message}`
-      );
-      return false;
     }
+
+    await this.refreshDevicePosition(coord);
+    this.scheduleEmit('state.updated');
   }
 
   async getFavorites() {

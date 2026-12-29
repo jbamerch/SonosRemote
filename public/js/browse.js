@@ -30,8 +30,9 @@
 
     const subTabs = [
       ['favorites', 'Favorites'],
+      ['ytm', 'YT Music'],
       ['radio', 'Live Radio'],
-      ['youtube', 'YouTube'],
+      ['youtube', 'YT Video'],
       ['playlists', 'Playlists'],
       ['library', 'Library'],
       ['recent', 'Recent'],
@@ -40,6 +41,8 @@
     let bodyHtml = '';
     if (tab === 'favorites') {
       bodyHtml = renderFavoritesSection(state, h);
+    } else if (tab === 'ytm') {
+      bodyHtml = renderYtmSection(state, h);
     } else if (tab === 'radio') {
       bodyHtml = renderRadioSection(state, h);
     } else if (tab === 'youtube') {
@@ -173,6 +176,139 @@
               </div>`
         }
       </div>
+    `;
+  }
+
+  function renderYtmSection(state, h) {
+    if (!state.ytmLinked) {
+      const pending = state.ytmPendingLink;
+      return `
+        <div class="glass-card rounded-3xl p-5 space-y-4">
+          <div class="flex items-start gap-3">
+            <div class="w-11 h-11 rounded-2xl bg-rose-500/20 border border-rose-400/30 flex items-center justify-center text-rose-400 shrink-0">
+              ${icons.get('youtube', 'w-6 h-6')}
+            </div>
+            <div>
+              <h3 class="text-base font-bold text-white">Native YouTube Music (Instant)</h3>
+              <p class="text-xs text-slate-400 mt-0.5">Connect your paid YouTube Music account via official Sonos SMAPI. Songs play in &lt;0.5s directly on Sonos with zero downloading, zero ads, and full access to your Library &amp; Playlists.</p>
+            </div>
+          </div>
+
+          ${
+            !h.isAdmin()
+              ? '<p class="text-xs text-amber-300">Ask an admin to connect YouTube Music once.</p>'
+              : !pending
+                ? `<button id="btn-ytm-start-link" class="btn-primary w-full">Connect Paid YouTube Music</button>`
+                : `<div class="rounded-2xl bg-white/5 border border-sky-400/30 p-4 space-y-3">
+                    <div class="text-xs font-semibold text-sky-300">Step 1: Sign in with your Google / YouTube Music account</div>
+                    <a href="${h.esc(pending.regUrl)}" target="_blank" rel="noopener noreferrer" class="btn-primary w-full text-sm">Open Google Sign-In Page</a>
+                    ${
+                      pending.showLinkCode
+                        ? `<div class="text-center text-xs text-slate-300">Code: <span class="font-mono font-bold text-base text-white tracking-widest px-2 py-1 rounded bg-black/40">${h.esc(pending.linkCode)}</span></div>`
+                        : ''
+                    }
+                    <div class="text-xs font-semibold text-sky-300 pt-1">Step 2: After clicking Allow on Google, tap below</div>
+                    <button id="btn-ytm-complete-link" class="btn-secondary w-full text-sm">I've Signed In — Finish Connection</button>
+                  </div>`
+          }
+        </div>
+      `;
+    }
+
+    const cat = state.ytmCategory || 'tracks';
+    const isSearchMode = Boolean((state.ytmQuery || '').trim());
+    const stack = state.ytmStack || [{ id: 'root', label: 'My YouTube Music' }];
+    const currentFolder = stack[stack.length - 1];
+    const items = isSearchMode ? state.ytmSearchResults || [] : state.ytmBrowseItems || [];
+
+    return `
+      <form id="ytm-search-form" class="flex gap-2">
+        <div class="relative flex-1">
+          <span class="absolute left-3.5 top-1/2 -translate-y-1/2 text-rose-400 pointer-events-none">${icons.get('youtube')}</span>
+          <input id="ytm-search-input" type="search" value="${h.esc(state.ytmQuery || '')}" placeholder="Search paid YouTube Music (instant)..." class="input-field pl-10" />
+        </div>
+        <button type="submit" class="btn-primary px-4 text-sm shrink-0">Search</button>
+      </form>
+
+      <div class="flex items-center justify-between gap-2">
+        <div class="flex items-center gap-1.5 overflow-x-auto no-scrollbar">
+          ${[
+            ['tracks', 'Songs'],
+            ['playlists', 'Playlists'],
+            ['albums', 'Albums'],
+            ['artists', 'Artists'],
+          ]
+            .map(
+              ([id, label]) => `
+              <button data-ytm-cat="${id}" class="px-3 py-1.5 rounded-full text-xs font-medium min-h-[34px] shrink-0 ${
+                cat === id
+                  ? 'bg-rose-500/25 text-rose-200 border border-rose-400/40'
+                  : 'bg-white/6 text-slate-300 border border-white/10'
+              }">${label}</button>
+            `
+            )
+            .join('')}
+        </div>
+
+        <div class="flex items-center gap-1.5 shrink-0">
+          ${
+            isSearchMode
+              ? '<button id="btn-ytm-clear-search" class="text-xs px-2.5 py-1.5 rounded-xl bg-white/10 text-slate-200 min-h-[34px]">My Library</button>'
+              : stack.length > 1
+                ? '<button id="btn-ytm-back" class="text-xs px-2.5 py-1.5 rounded-xl bg-white/10 text-slate-200 min-h-[34px]">Back</button>'
+                : ''
+          }
+          ${
+            h.isAdmin()
+              ? '<button id="btn-ytm-unlink" title="Disconnect YouTube Music" class="text-[11px] px-2.5 py-1.5 rounded-xl bg-rose-500/15 text-rose-300 min-h-[34px]">Unlink</button>'
+              : ''
+          }
+        </div>
+      </div>
+
+      ${
+        !isSearchMode
+          ? `<div class="text-xs text-slate-400">Browsing: <span class="text-white font-semibold">${h.esc(currentFolder.label)}</span></div>`
+          : ''
+      }
+
+      ${
+        state.ytmLoading
+          ? '<div class="glass-card rounded-3xl p-8 text-center text-sm text-slate-400">Loading YouTube Music...</div>'
+          : items.length === 0
+            ? '<div class="glass-card rounded-3xl p-8 text-center text-sm text-slate-400">No items found. Try searching for a song or artist above!</div>'
+            : `<div class="space-y-2.5">
+                ${items
+                  .map(
+                    (it, idx) => `
+                    <div class="glass-card rounded-2xl p-3 flex items-center gap-3">
+                      <div class="w-12 h-12 rounded-xl overflow-hidden bg-obsidian-950 flex items-center justify-center text-rose-400 shrink-0">
+                        ${
+                          it.albumArtUrl
+                            ? `<img src="${h.esc(it.albumArtUrl)}" alt="" class="w-full h-full object-cover" />`
+                            : icons.get(it.isContainer ? 'folder' : 'music')
+                        }
+                      </div>
+                      <button data-ytm-open="${idx}" class="flex-1 min-w-0 text-left">
+                        <div class="text-sm font-semibold text-white truncate">${h.esc(it.title)}</div>
+                        <div class="text-[11px] text-slate-400 truncate">${h.esc(
+                          [it.artist, it.album, it.durationSeconds ? h.formatTime(it.durationSeconds) : '']
+                            .filter(Boolean)
+                            .join(' • ') || (it.isContainer ? 'Folder / Playlist' : 'YouTube Music')
+                        )}</div>
+                      </button>
+                      ${
+                        it.canPlay
+                          ? `<button data-ytm-play="${idx}" title="Play Instantly" class="touch-target rounded-xl bg-sky-400 text-slate-950 shrink-0">${icons.get('play', 'w-4 h-4 ml-0.5')}</button>
+                             <button data-ytm-queue="${idx}" title="Add to Queue" class="touch-target rounded-xl bg-white/8 text-slate-200 shrink-0">${icons.get('listPlus')}</button>`
+                          : ''
+                      }
+                    </div>
+                  `
+                  )
+                  .join('')}
+              </div>`
+      }
     `;
   }
 
@@ -424,12 +560,151 @@
       btn.onclick = async () => {
         state.favFilter = btn.dataset.favFilter;
         h.renderCurrentTab();
-        if (state.favFilter === 'radio' && (!state.radioStations || state.radioStations.length === 0)) {
+        if (state.favFilter === 'ytm') {
+          await initYtmTab(state, h);
+        } else if (state.favFilter === 'radio' && (!state.radioStations || state.radioStations.length === 0)) {
           await loadRadio(state, h);
         } else if (state.favFilter === 'library' && (!state.libraryItems || state.libraryItems.length === 0)) {
           await loadLibrary(state, h, 'A:ARTIST', 'Artists', true);
         }
       };
+    });
+
+    // Native Paid YouTube Music (SMAPI sid=284)
+    const ytmStartBtn = container.querySelector('#btn-ytm-start-link');
+    if (ytmStartBtn) {
+      ytmStartBtn.onclick = async () => {
+        ytmStartBtn.disabled = true;
+        ytmStartBtn.textContent = 'Requesting Google login link…';
+        try {
+          state.ytmPendingLink = await api.startYtmLink();
+          h.renderCurrentTab();
+        } catch (err) {
+          h.toast(err.message, 'error');
+          ytmStartBtn.disabled = false;
+          ytmStartBtn.textContent = 'Connect Paid YouTube Music';
+        }
+      };
+    }
+
+    const ytmCompleteBtn = container.querySelector('#btn-ytm-complete-link');
+    if (ytmCompleteBtn) {
+      ytmCompleteBtn.onclick = async () => {
+        if (!state.ytmPendingLink) return;
+        ytmCompleteBtn.disabled = true;
+        ytmCompleteBtn.textContent = 'Completing link…';
+        try {
+          await api.completeYtmLink(state.ytmPendingLink.linkCode);
+          state.ytmLinked = true;
+          state.ytmPendingLink = null;
+          h.toast('YouTube Music connected!', 'success');
+          await loadYtmFolder(state, h, 'root', 'My YouTube Music', true);
+        } catch (err) {
+          h.toast(err.message, 'error');
+          ytmCompleteBtn.disabled = false;
+          ytmCompleteBtn.textContent = "I've Signed In — Finish Connection";
+        }
+      };
+    }
+
+    const ytmUnlinkBtn = container.querySelector('#btn-ytm-unlink');
+    if (ytmUnlinkBtn) {
+      ytmUnlinkBtn.onclick = async () => {
+        await api.unlinkYtm();
+        state.ytmLinked = false;
+        state.ytmBrowseItems = [];
+        state.ytmSearchResults = [];
+        h.renderCurrentTab();
+        h.toast('YouTube Music unlinked', 'info');
+      };
+    }
+
+    const ytmForm = container.querySelector('#ytm-search-form');
+    if (ytmForm) {
+      ytmForm.onsubmit = async (e) => {
+        e.preventDefault();
+        state.ytmQuery = document.getElementById('ytm-search-input').value.trim();
+        if (!state.ytmQuery) return h.renderCurrentTab();
+        await runYtmSearch(state, h);
+      };
+    }
+
+    container.querySelectorAll('[data-ytm-cat]').forEach((btn) => {
+      btn.onclick = async () => {
+        state.ytmCategory = btn.dataset.ytmCat;
+        if ((state.ytmQuery || '').trim()) {
+          await runYtmSearch(state, h);
+        } else {
+          h.renderCurrentTab();
+        }
+      };
+    });
+
+    const ytmClearBtn = container.querySelector('#btn-ytm-clear-search');
+    if (ytmClearBtn) {
+      ytmClearBtn.onclick = () => {
+        state.ytmQuery = '';
+        h.renderCurrentTab();
+      };
+    }
+
+    const ytmBackBtn = container.querySelector('#btn-ytm-back');
+    if (ytmBackBtn) {
+      ytmBackBtn.onclick = () => {
+        if (state.ytmStack && state.ytmStack.length > 1) {
+          state.ytmStack.pop();
+          const top = state.ytmStack[state.ytmStack.length - 1];
+          loadYtmFolder(state, h, top.id, top.label, false, false);
+        }
+      };
+    }
+
+    const isYtmSearch = Boolean((state.ytmQuery || '').trim());
+    const ytmItems = isYtmSearch ? state.ytmSearchResults || [] : state.ytmBrowseItems || [];
+
+    const playYtm = async (item, mode) => {
+      const zone = h.getSelectedZone();
+      if (!item || !zone) return h.toast('No speaker available', 'error');
+      try {
+        const res = await api.playYtm(zone.coordinatorUuid, {
+          id: item.id,
+          itemType: item.itemType,
+          title: item.title,
+          artist: item.artist,
+          album: item.album,
+          albumArtUrl: item.albumArtUrl,
+          mode,
+        });
+        if (res.zones) state.zones = res.zones;
+        h.toast(
+          mode === 'play' ? `Playing "${item.title}"` : `Added "${item.title}" to queue`,
+          'success'
+        );
+        if (mode === 'play') h.switchTab('now-playing');
+      } catch (err) {
+        h.toast(err.message, 'error');
+      }
+    };
+
+    container.querySelectorAll('[data-ytm-open]').forEach((btn) => {
+      btn.onclick = () => {
+        const it = ytmItems[Number(btn.dataset.ytmOpen)];
+        if (!it) return;
+        if (it.isContainer) {
+          state.ytmQuery = '';
+          loadYtmFolder(state, h, it.id, it.title, false, true);
+        } else {
+          playYtm(it, 'play');
+        }
+      };
+    });
+
+    container.querySelectorAll('[data-ytm-play]').forEach((btn) => {
+      btn.onclick = () => playYtm(ytmItems[Number(btn.dataset.ytmPlay)], 'play');
+    });
+
+    container.querySelectorAll('[data-ytm-queue]').forEach((btn) => {
+      btn.onclick = () => playYtm(ytmItems[Number(btn.dataset.ytmQueue)], 'queue');
     });
 
     const streamBtn = container.querySelector('#btn-custom-stream');
@@ -794,6 +1069,55 @@
         h.switchTab('now-playing');
       };
     });
+  }
+
+  async function initYtmTab(state, h) {
+    try {
+      const st = await api.getYtmStatus();
+      state.ytmLinked = Boolean(st && st.linked);
+      if (state.ytmLinked && (!state.ytmBrowseItems || state.ytmBrowseItems.length === 0)) {
+        await loadYtmFolder(state, h, 'root', 'My YouTube Music', true);
+      } else {
+        h.renderCurrentTab();
+      }
+    } catch (err) {
+      h.toast(err.message, 'error');
+    }
+  }
+
+  async function loadYtmFolder(state, h, id, label, resetStack = false, push = false) {
+    if (resetStack || !state.ytmStack) {
+      state.ytmStack = [{ id, label }];
+    } else if (push) {
+      state.ytmStack.push({ id, label });
+    }
+    state.ytmLoading = true;
+    h.renderCurrentTab();
+    try {
+      const res = await api.browseYtm(id);
+      state.ytmBrowseItems = res.items || [];
+    } catch (err) {
+      h.toast(err.message, 'error');
+      state.ytmBrowseItems = [];
+    } finally {
+      state.ytmLoading = false;
+      h.renderCurrentTab();
+    }
+  }
+
+  async function runYtmSearch(state, h) {
+    state.ytmLoading = true;
+    h.renderCurrentTab();
+    try {
+      const res = await api.searchYtm(state.ytmQuery, state.ytmCategory || 'tracks');
+      state.ytmSearchResults = res.items || [];
+    } catch (err) {
+      h.toast(err.message, 'error');
+      state.ytmSearchResults = [];
+    } finally {
+      state.ytmLoading = false;
+      h.renderCurrentTab();
+    }
   }
 
   async function loadRadio(state, h) {

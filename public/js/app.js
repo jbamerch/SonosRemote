@@ -51,6 +51,14 @@
     ytQuery: '',
     ytResults: [],
     ytLoading: false,
+    ytmLinked: false,
+    ytmPendingLink: null,
+    ytmQuery: '',
+    ytmCategory: 'tracks',
+    ytmSearchResults: [],
+    ytmBrowseItems: [],
+    ytmStack: [{ id: 'root', label: 'My YouTube Music' }],
+    ytmLoading: false,
     libraryStack: [{ id: 'A:ARTIST', label: 'Artists' }],
     libraryItems: [],
     libraryLoading: false,
@@ -2624,16 +2632,18 @@
     // Refresh tab-specific data lazily
     try {
       if (tab === 'favorites') {
-        const [fRes, pRes, rRes, bRes] = await Promise.all([
+        const [fRes, pRes, rRes, bRes, ytmRes] = await Promise.all([
           api.getFavorites(),
           api.getPlaylists(),
           api.getRecentlyPlayed(),
           api.getBookmarks(),
+          api.getYtmStatus().catch(() => ({ linked: false })),
         ]);
         state.favorites = fRes.favorites || [];
         state.playlists = pRes.playlists || [];
         state.recentlyPlayed = rRes.items || [];
         state.bookmarks = bRes.bookmarks || [];
+        state.ytmLinked = Boolean(ytmRes && ytmRes.linked);
         if (state.activeTab === 'favorites') renderCurrentTab();
       } else if (tab === 'rooms') {
         const scRes = await api.getScenes();

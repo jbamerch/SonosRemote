@@ -799,6 +799,102 @@ class MockSonosProvider extends EventEmitter {
     this.emit('state.updated', { announcement: { targetUuid, streamUrl, volume } });
   }
 
+  async startYoutubeMusicLink() {
+    return {
+      regUrl: 'https://music.youtube.com/sonos/link?code=MOCK-CODE',
+      linkCode: 'MOCK-CODE',
+      showLinkCode: true,
+    };
+  }
+
+  async completeYoutubeMusicLink(linkCode, onSaveCreds) {
+    if (!linkCode) throw new Error('linkCode required');
+    if (typeof onSaveCreds === 'function') {
+      onSaveCreds({ key: 'mock-key', authToken: 'mock-token' });
+    }
+    return { ok: true };
+  }
+
+  async browseYoutubeMusic(id = 'root') {
+    const firstUuid = Array.from(this.speakers.keys())[0];
+    if (id === 'root') {
+      return [
+        {
+          id: 'ALkSOiMockLibrary',
+          title: 'Your Liked Songs',
+          artist: 'YouTube Music',
+          album: '',
+          itemType: 'playlist',
+          isContainer: true,
+          canPlay: true,
+          durationSeconds: 0,
+          albumArtUrl: rewriteAlbumArtUrl('/getaa?s=1&u=mock-ytm-liked&label=Liked+Songs', firstUuid),
+        },
+        {
+          id: 'ALkSOiMockPunjabi',
+          title: 'Punjabi Party Hits',
+          artist: 'YouTube Music Playlist',
+          album: '',
+          itemType: 'playlist',
+          isContainer: true,
+          canPlay: true,
+          durationSeconds: 0,
+          albumArtUrl: rewriteAlbumArtUrl('/getaa?s=1&u=mock-ytm-punjabi&label=Punjabi+Hits', firstUuid),
+        },
+      ];
+    }
+    return SAMPLE_TRACKS.map((t, i) => ({
+      id: `ALkSOiMockTrack${i}`,
+      title: t.title,
+      artist: t.artist,
+      album: t.album,
+      itemType: 'track',
+      isContainer: false,
+      canPlay: true,
+      durationSeconds: t.durationSeconds,
+      albumArtUrl: rewriteAlbumArtUrl(t.artPath, firstUuid),
+    }));
+  }
+
+  async searchYoutubeMusic(term) {
+    const firstUuid = Array.from(this.speakers.keys())[0];
+    return [
+      {
+        id: 'ALkSOiMockSearch1',
+        title: `${term} (Official Audio)`,
+        artist: 'YouTube Music Artist',
+        album: 'Top Hits',
+        itemType: 'track',
+        isContainer: false,
+        canPlay: true,
+        durationSeconds: 214,
+        albumArtUrl: rewriteAlbumArtUrl('/getaa?s=1&u=mock-ytm-1&label=YT+Music', firstUuid),
+      },
+      {
+        id: 'ALkSOiMockSearch2',
+        title: `${term} — Remix`,
+        artist: 'YouTube Music Artist',
+        album: 'Club Mix',
+        itemType: 'track',
+        isContainer: false,
+        canPlay: true,
+        durationSeconds: 198,
+        albumArtUrl: rewriteAlbumArtUrl('/getaa?s=1&u=mock-ytm-2&label=YT+Remix', firstUuid),
+      },
+    ];
+  }
+
+  async playYoutubeMusicItem(uuid, { id, title, artist, album, mode = 'play' }) {
+    if (mode === 'queue' || mode === 'next') {
+      return this.addToQueue(uuid, { uri: `x-sonosapi-hls-static:${id}?sid=284`, title, playNext: mode === 'next' });
+    }
+    return this.playFavorite(uuid, {
+      uri: `x-sonosapi-hls-static:${id}?sid=284`,
+      title: artist ? `${title} — ${artist}` : title,
+      source: 'YouTube Music',
+    });
+  }
+
   async setSleepTimer(uuid, minutes) {
     const coordUuid = this.getCoordinatorUuid(uuid);
     const st = this.groupStates.get(coordUuid);

@@ -398,7 +398,46 @@ async function run() {
       { method: 'POST', body: { targetUuid: patioMember.uuid }, cookie: adminCookie }
     );
     assert.equal(transferRes.status, 200);
-    console.log('  ✓ Radio, YouTube, Bookmarks, Intercom, Alarms, Sub/LED/Lock, TV, Queue, Transfer verified');
+
+    // 14. Native Paid YouTube Music SMAPI flow (link -> browse -> search -> instant play)
+    const ytmStart = await reqJson(baseUrl, '/api/ytm/link/start', {
+      method: 'POST',
+      cookie: adminCookie,
+    });
+    assert.equal(ytmStart.status, 200);
+    assert.ok(ytmStart.data.linkCode);
+    const ytmDone = await reqJson(baseUrl, '/api/ytm/link/complete', {
+      method: 'POST',
+      body: { linkCode: ytmStart.data.linkCode },
+      cookie: adminCookie,
+    });
+    assert.equal(ytmDone.status, 200);
+    assert.equal(ytmDone.data.linked, true);
+    const ytmBrowse = await reqJson(baseUrl, '/api/ytm/browse?id=root', {
+      cookie: adminCookie,
+    });
+    assert.equal(ytmBrowse.status, 200);
+    assert.ok(ytmBrowse.data.items.length > 0);
+    const ytmSearch = await reqJson(baseUrl, '/api/ytm/search?q=Diljit&category=tracks', {
+      cookie: adminCookie,
+    });
+    assert.equal(ytmSearch.status, 200);
+    assert.ok(ytmSearch.data.items.length > 0);
+    const ytmPlay = await reqJson(
+      baseUrl,
+      `/api/zones/${diningZone.coordinatorUuid}/play-ytm`,
+      {
+        method: 'POST',
+        body: {
+          id: ytmSearch.data.items[0].id,
+          itemType: 'track',
+          title: ytmSearch.data.items[0].title,
+        },
+        cookie: adminCookie,
+      }
+    );
+    assert.equal(ytmPlay.status, 200);
+    console.log('  ✓ Radio, YouTube, Native YT Music SMAPI, Bookmarks, Intercom, Alarms, Sub/LED/Lock, TV, Queue, Transfer verified');
 
     console.log('\nALL E2E SMOKE TESTS PASSED!');
   } finally {

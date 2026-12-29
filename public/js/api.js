@@ -235,6 +235,23 @@
     deleteYoutubeCookies: () =>
       request('/api/youtube-cookies', { method: 'DELETE' }),
 
+    getYtmStatus: () => request('/api/ytm/status'),
+    startYtmLink: () => request('/api/ytm/link/start', { method: 'POST' }),
+    completeYtmLink: (linkCode) =>
+      request('/api/ytm/link/complete', { method: 'POST', body: { linkCode } }),
+    unlinkYtm: () => request('/api/ytm/link', { method: 'DELETE' }),
+    browseYtm: (id = 'root') =>
+      request(`/api/ytm/browse?id=${encodeURIComponent(id)}`),
+    searchYtm: (q, category = 'tracks') =>
+      request(
+        `/api/ytm/search?q=${encodeURIComponent(q)}&category=${encodeURIComponent(category)}`
+      ),
+    playYtm: (uuid, payload) =>
+      request(`/api/zones/${encodeURIComponent(uuid)}/play-ytm`, {
+        method: 'POST',
+        body: payload,
+      }),
+
     getScenes: () => request('/api/scenes'),
     captureScene: (payload) =>
       request('/api/scenes/capture', { method: 'POST', body: payload }),

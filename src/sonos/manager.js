@@ -237,18 +237,59 @@ class SonosController extends EventEmitter {
     });
   }
 
-  async tryPlayNativeYoutubeMusic(uuid, payload) {
-    if (typeof this.provider.tryPlayNativeYoutubeMusic !== 'function') return false;
-    const ok = await this.provider.tryPlayNativeYoutubeMusic(uuid, payload);
-    if (ok) {
-      this.db.recordRecentlyPlayed({
-        title: payload.title || 'YouTube Music',
-        uri: payload.url || `https://www.youtube.com/watch?v=${payload.videoId}`,
-        albumArtUrl: payload.albumArtUrl || null,
-        source: 'YouTube Music',
-      });
-    }
-    return ok;
+  getYoutubeMusicCreds() {
+    const authToken = this.db.getSetting('ytm_smapi_token', '');
+    const key = this.db.getSetting('ytm_smapi_key', '');
+    return authToken && key ? { authToken, key } : null;
+  }
+
+  saveYoutubeMusicCreds({ authToken, key }) {
+    this.db.setSetting('ytm_smapi_token', String(authToken || ''));
+    this.db.setSetting('ytm_smapi_key', String(key || ''));
+  }
+
+  clearYoutubeMusicCreds() {
+    this.db.setSetting('ytm_smapi_token', '');
+    this.db.setSetting('ytm_smapi_key', '');
+  }
+
+  hasYoutubeMusicLinked() {
+    return Boolean(this.getYoutubeMusicCreds());
+  }
+
+  async startYoutubeMusicLink() {
+    return this.provider.startYoutubeMusicLink();
+  }
+
+  async completeYoutubeMusicLink(linkCode) {
+    return this.provider.completeYoutubeMusicLink(linkCode, (creds) =>
+      this.saveYoutubeMusicCreds(creds)
+    );
+  }
+
+  async browseYoutubeMusic(id = 'root') {
+    return this.provider.browseYoutubeMusic(id, this.getYoutubeMusicCreds(), (creds) =>
+      this.saveYoutubeMusicCreds(creds)
+    );
+  }
+
+  async searchYoutubeMusic(term, category = 'tracks') {
+    return this.provider.searchYoutubeMusic(
+      term,
+      category,
+      this.getYoutubeMusicCreds(),
+      (creds) => this.saveYoutubeMusicCreds(creds)
+    );
+  }
+
+  async playYoutubeMusicItem(uuid, payload) {
+    await this.provider.playYoutubeMusicItem(uuid, payload);
+    this.db.recordRecentlyPlayed({
+      title: payload.title || 'YouTube Music',
+      uri: `x-sonosapi-hls-static:${payload.id}?sid=284&flags=8&sn=2`,
+      albumArtUrl: payload.albumArtUrl || null,
+      source: 'YouTube Music',
+    });
   }
 
   async setAudioSettings(uuid, settings) {
