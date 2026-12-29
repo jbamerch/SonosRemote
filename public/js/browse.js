@@ -30,9 +30,8 @@
 
     const subTabs = [
       ['favorites', 'Favorites'],
-      ['ytm', 'YT Music'],
       ['radio', 'Live Radio'],
-      ['youtube', 'YT Video'],
+      ['youtube', 'YouTube'],
       ['playlists', 'Playlists'],
       ['library', 'Library'],
       ['recent', 'Recent'],
@@ -41,8 +40,6 @@
     let bodyHtml = '';
     if (tab === 'favorites') {
       bodyHtml = renderFavoritesSection(state, h);
-    } else if (tab === 'ytm') {
-      bodyHtml = renderYtmSection(state, h);
     } else if (tab === 'radio') {
       bodyHtml = renderRadioSection(state, h);
     } else if (tab === 'youtube') {
@@ -379,7 +376,7 @@
         <button type="submit" class="btn-primary px-4 text-sm shrink-0">Go</button>
       </form>
 
-      <p class="text-[11px] text-slate-400">Search any song, mix, or paste a direct <code class="text-slate-300">youtube.com</code> / <code class="text-slate-300">youtu.be</code> link to stream audio directly to your Sonos speakers.</p>
+      <p class="text-[11px] text-slate-400">Search any song or paste a YouTube link (audio-only M4A, cached for instant replay). Tip: paste your YouTube Premium <code class="text-slate-300">cookies.txt</code> in <strong>Settings</strong> to avoid YouTube's anonymous anti-bot delay &amp; unlock 256 kbps audio — or play starred YouTube Music playlists instantly from <strong>Favorites</strong>.</p>
 
       ${
         state.ytLoading
@@ -910,9 +907,12 @@
           const item = (state.ytResults || [])[Number(btn.getAttribute(attr))];
           const zone = h.getSelectedZone();
           if (!item || !zone) return h.toast('No speaker available', 'error');
+          const origText = btn.textContent;
+          btn.disabled = true;
+          btn.textContent = mode === 'play' ? 'Loading…' : 'Adding…';
           try {
             h.toast(
-              mode === 'play' ? `Streaming "${item.title}"...` : `Queueing "${item.title}"...`,
+              mode === 'play' ? `Preparing "${item.title}"…` : `Queueing "${item.title}"…`,
               'info'
             );
             const res = await api.playYoutube(zone.coordinatorUuid, {
@@ -929,6 +929,9 @@
             if (mode === 'play') h.switchTab('now-playing');
           } catch (err) {
             h.toast(err.message, 'error');
+          } finally {
+            btn.disabled = false;
+            btn.textContent = origText;
           }
         };
       });

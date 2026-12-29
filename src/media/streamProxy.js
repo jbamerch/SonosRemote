@@ -343,15 +343,18 @@ class MediaStreamProxy {
     const rawTemplate = path.join(this.cacheDir, `${fileId}.raw.%(ext)s`);
     const finalM4aPath = path.join(this.cacheDir, `${fileId}.m4a`);
 
-    // Download audio-only M4A (format 140 AAC-LC — never downloads video!).
+    // Download audio-only M4A (format 141 256kbps AAC for YouTube Premium cookies,
+    // or format 140 128kbps AAC — never downloads video!).
     // Then faststart-remux (-c copy -movflags +faststart) in ~50ms so Sonos S1/S2
     // play native AAC smoothly with zero VBR-MP3 stutter and zero CPU transcoding.
     const baseArgs = [
       ...this.getYtDlpCookieArgs(),
       '-f',
-      '140/bestaudio[ext=m4a]/bestaudio/best',
+      '141/140/bestaudio[ext=m4a]/bestaudio/best',
       '--no-playlist',
       '--no-warnings',
+      '--concurrent-fragments',
+      '4',
       '--print-json',
       '-o',
       rawTemplate,
